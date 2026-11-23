@@ -239,9 +239,10 @@ def build_home_html() -> str:
         return [a for a in investment if a.get("tag") == tag_name]
 
     active_tag = next((t for t in INVESTMENT_TAGS if articles_for_tag(t)), INVESTMENT_TAGS[0])
+    active_class = ' class="active"'
     tabs_html = "".join(
         f'<a href="#investment-feed" data-investment-tag="{html_escape(t, quote=True)}"'
-        f'{" class=\"active\"" if t == active_tag else ""}>{html_escape(t)}</a>'
+        f'{active_class if t == active_tag else ""}>{html_escape(t)}</a>'
         for t in INVESTMENT_TAGS
     )
     tabs_nav_html = f'<nav class="investment-tabs" aria-label="招商信息分类">{tabs_html}</nav>'
