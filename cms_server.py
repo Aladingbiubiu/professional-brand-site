@@ -11,6 +11,7 @@ import smtplib
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+from html import escape as html_escape
 from http import cookies
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,6 +27,14 @@ SITE_URL = os.environ.get("SITE_URL", "https://zhongxinpm.cn").rstrip("/")
 SESSION_SECONDS = 60 * 60 * 8
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 CATEGORIES = {"auction", "industry", "investment", "case", "law", "wechat"}
+INVESTMENT_TAGS = ["房地产", "车辆", "物资设备", "产权", "租赁权", "其他"]
+NOTICE_FALLBACK_IMAGES = {
+    "auction": "assets/site-images/auction.jpg",
+    "industry": "assets/site-images/industry.jpg",
+    "investment": "assets/site-images/building-hero.jpg",
+    "case": "assets/site-images/case.jpg",
+    "wechat": "assets/site-images/building-hero.jpg",
+}
 STATUSES = {"draft", "published", "archived"}
 INQUIRY_STATUSES = {"new", "contacted", "closed"}
 INQUIRY_LAST_SUBMISSION: dict[str, datetime] = {}
@@ -84,6 +93,184 @@ def article_row_to_dict(row: sqlite3.Row) -> dict:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
+
+
+def article_href(article: dict) -> str:
+    return article.get("external_url") or f"article.html?id={article['id']}"
+
+
+def article_link_attrs(article: dict) -> str:
+    return ' target="_blank" rel="noopener"' if article.get("external_url") else ""
+
+
+def format_dot_date(value: str) -> str:
+    return (value or "").replace("-", ".")
+
+
+def replace_marker_block(html: str, start_marker: str, end_marker: str, replacement: str) -> str:
+    start_idx = html.find(start_marker)
+    end_idx = html.find(end_marker)
+    if start_idx == -1 or end_idx == -1 or end_idx < start_idx:
+        return html
+    return html[:start_idx] + replacement + html[end_idx + len(end_marker):]
+
+
+def render_notice_body_html(articles: list[dict], category: str, empty_label: str = "") -> str:
+    if not articles:
+        label = f"“{empty_label}”分类暂无已发布内容" if empty_label else "暂无已发布内容"
+        return f'<p class="notice-empty investment-empty">{html_escape(label)}</p>'
+    featured = articles[0]
+    items = articles[1:]
+    image = featured.get("cover_image") or NOTICE_FALLBACK_IMAGES.get(category) or NOTICE_FALLBACK_IMAGES["industry"]
+    summary = featured.get("summary") or "更多内容请查看详情。"
+    featured_html = (
+        f'<a class="notice-featured" href="{html_escape(article_href(featured), quote=True)}"{article_link_attrs(featured)}>'
+        f'<img src="{html_escape(image, quote=True)}" alt="{html_escape(featured["title"], quote=True)}">'
+        f'<div>'
+        f'<time>{html_escape(format_dot_date(featured.get("published_at", "")))}</time>'
+        f'<strong>{html_escape(featured["title"])}</strong>'
+        f'<p>{html_escape(summary)}</p>'
+        f'</div></a>'
+    )
+    items_html = "".join(
+        f'<a class="notice-item" href="{html_escape(article_href(item), quote=True)}"{article_link_attrs(item)}>'
+        f'<strong>{html_escape(item["title"])}</strong>'
+        f'<time>{html_escape(format_dot_date(item.get("published_at", "")))}</time></a>'
+        for item in items
+    )
+    return f'{featured_html}<div class="notice-list">{items_html}</div>'
+
+
+def render_compact_list_html(articles: list[dict]) -> str:
+    if not articles:
+        return '<div class="compact-list"><p class="notice-empty">暂无已发布内容</p></div>'
+    items_html = "".join(
+        f'<a class="compact-item" href="{html_escape(article_href(item), quote=True)}"{article_link_attrs(item)}>'
+        f'<strong>{html_escape(item["title"])}</strong>'
+        f'<time>{html_escape(format_dot_date(item.get("published_at", "")))}</time></a>'
+        for item in articles
+    )
+    return f'<div class="compact-list">{items_html}</div>'
+
+
+def render_news_showcase_html(auction_articles: list[dict], investment_articles: list[dict]) -> str:
+    combined = sorted(
+        [*auction_articles[:4], *investment_articles[:4]],
+        key=lambda item: item.get("published_at") or "",
+        reverse=True,
+    )[:8]
+    if not combined:
+        return ""
+    slides_html = "".join(
+        f'<a class="news-slide{" active" if idx == 0 else ""}" href="{html_escape(article_href(item), quote=True)}"{article_link_attrs(item)}>'
+        f'<img src="{html_escape(item.get("cover_image") or NOTICE_FALLBACK_IMAGES.get(item.get("category", ""), NOTICE_FALLBACK_IMAGES["industry"]), quote=True)}" '
+        f'alt="{html_escape(item["title"], quote=True)}"></a>'
+        for idx, item in enumerate(combined)
+    )
+    dots_html = "".join(
+        f'<button class="{"active" if idx == 0 else ""}" type="button" aria-label="查看新闻 {idx + 1}"></button>'
+        for idx in range(len(combined))
+    )
+    first = combined[0]
+    published_at = first.get("published_at") or ""
+    parts = published_at.split("-")
+    year = parts[0] if len(parts) == 3 else ""
+    month_day = f"{parts[1]}-{parts[2]}" if len(parts) == 3 else format_dot_date(published_at)
+    summary_html = (
+        f'<aside class="news-summary">'
+        f'<time>{html_escape(year)}</time>'
+        f'<strong>{html_escape(month_day)}</strong>'
+        f'<h3>{html_escape(first["title"])}</h3>'
+        f'<p>{html_escape(first.get("summary") or "更多内容请查看详情。")}</p>'
+        f'<a class="btn primary" href="{html_escape(article_href(first), quote=True)}"{article_link_attrs(first)}>新闻详情</a>'
+        f'</aside>'
+    )
+    headlines_html = "".join(
+        f'<a href="{html_escape(article_href(item), quote=True)}"{article_link_attrs(item)}>'
+        f'<span>热门</span><strong>{html_escape(item["title"])}</strong>'
+        f'<time>{html_escape(item.get("published_at") or "")}</time></a>'
+        for item in combined[1:4]
+    )
+    return (
+        f'<div class="news-showcase-body">'
+        f'<div class="news-visual">{slides_html}<div class="news-dots" aria-label="新闻轮播切换">{dots_html}</div></div>'
+        f'{summary_html}</div>'
+        f'<div class="news-headlines">{headlines_html}</div>'
+    )
+
+
+def build_home_html() -> str:
+    html_text = (ROOT / "index.html").read_text(encoding="utf-8")
+    with db() as conn:
+        def fetch_cat(category: str, limit: int) -> list[dict]:
+            rows = conn.execute(
+                """
+                select id, title, category, published_at, summary, external_url, cover_image, tag
+                from articles
+                where status = 'published' and category = ?
+                order by date(published_at) desc, sort_order desc, id desc
+                limit ?
+                """,
+                (category, limit),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+        auction = fetch_cat("auction", 5)
+        investment = fetch_cat("investment", 50)
+        industry = fetch_cat("industry", 5)
+        law = fetch_cat("law", 5)
+
+    showcase_html = render_news_showcase_html(auction, investment)
+    if showcase_html:
+        html_text = replace_marker_block(
+            html_text, "<!-- cms:news-showcase-start -->", "<!-- cms:news-showcase-end -->", showcase_html
+        )
+
+    auction_body_html = f'<div class="notice-column-body auction-body">{render_notice_body_html(auction, "auction")}</div>'
+    html_text = replace_marker_block(
+        html_text, "<!-- cms:auction-body-start -->", "<!-- cms:auction-body-end -->", auction_body_html
+    )
+
+    fixed_tags = set(INVESTMENT_TAGS)
+
+    def articles_for_tag(tag_name: str) -> list[dict]:
+        if tag_name == "其他":
+            return [a for a in investment if a.get("tag") == "其他" or a.get("tag") not in fixed_tags]
+        return [a for a in investment if a.get("tag") == tag_name]
+
+    active_tag = next((t for t in INVESTMENT_TAGS if articles_for_tag(t)), INVESTMENT_TAGS[0])
+    tabs_html = "".join(
+        f'<a href="#investment-feed" data-investment-tag="{html_escape(t, quote=True)}"'
+        f'{" class=\"active\"" if t == active_tag else ""}>{html_escape(t)}</a>'
+        for t in INVESTMENT_TAGS
+    )
+    tabs_nav_html = f'<nav class="investment-tabs" aria-label="招商信息分类">{tabs_html}</nav>'
+    html_text = replace_marker_block(
+        html_text, "<!-- cms:investment-tabs-start -->", "<!-- cms:investment-tabs-end -->", tabs_nav_html
+    )
+
+    inv_body_html = (
+        f'<div id="investment-feed" class="notice-column-body investment-body">'
+        f'{render_notice_body_html(articles_for_tag(active_tag), "investment", empty_label=active_tag)}</div>'
+    )
+    html_text = replace_marker_block(
+        html_text, "<!-- cms:investment-body-start -->", "<!-- cms:investment-body-end -->", inv_body_html
+    )
+
+    html_text = replace_marker_block(
+        html_text, "<!-- cms:industry-list-start -->", "<!-- cms:industry-list-end -->", render_compact_list_html(industry)
+    )
+    html_text = replace_marker_block(
+        html_text, "<!-- cms:law-list-start -->", "<!-- cms:law-list-end -->", render_compact_list_html(law)
+    )
+
+    bootstrap_payload = json.dumps(
+        {"auction": auction, "investment": investment, "industry": industry, "law": law},
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
+    bootstrap_tag = f'<script id="cms-bootstrap" type="application/json">{bootstrap_payload}</script>'
+    html_text = html_text.replace("<!-- cms:bootstrap-data -->", bootstrap_tag, 1)
+    return html_text
 
 
 def inquiry_row_to_dict(row: sqlite3.Row) -> dict:
@@ -220,6 +407,9 @@ class CMSHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path in ("/", "/index.html"):
+            self.handle_home()
+            return
         if parsed.path == "/sitemap.xml":
             self.handle_sitemap()
             return
@@ -242,6 +432,9 @@ class CMSHandler(SimpleHTTPRequestHandler):
 
     def do_HEAD(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path in ("/", "/index.html"):
+            self.handle_home(head_only=True)
+            return
         if parsed.path == "/sitemap.xml":
             self.handle_sitemap(head_only=True)
             return
@@ -320,14 +513,32 @@ class CMSHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def write_text(self, body: str, content_type: str, status: int = 200, head_only: bool = False) -> None:
+    def write_text(
+        self,
+        body: str,
+        content_type: str,
+        status: int = 200,
+        head_only: bool = False,
+        cache_control: str | None = None,
+    ) -> None:
         encoded = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Content-Length", str(len(encoded)))
+        if cache_control:
+            self.send_header("Cache-Control", cache_control)
         self.end_headers()
         if not head_only:
             self.wfile.write(encoded)
+
+    def handle_home(self, head_only: bool = False) -> None:
+        try:
+            body = build_home_html()
+        except Exception as exc:
+            print(f"Home SSR fallback: {exc}")
+            super().do_HEAD() if head_only else super().do_GET()
+            return
+        self.write_text(body, "text/html", head_only=head_only, cache_control="no-cache")
 
     def error_json(self, status: int, message: str) -> None:
         self.write_json({"ok": False, "message": message}, status)

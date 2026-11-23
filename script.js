@@ -253,6 +253,21 @@ function articleTarget(article) {
     return article.external_url ? ' target="_blank" rel="noopener"' : "";
 }
 
+function readBootstrapData() {
+    const el = document.querySelector("#cms-bootstrap");
+    if (!el) {
+        return null;
+    }
+    try {
+        return JSON.parse(el.textContent || "");
+    } catch {
+        return null;
+    }
+}
+
+const cmsBootstrap = readBootstrapData();
+const articleRequestCache = new Map();
+
 async function fetchArticles(params = {}) {
     const query = new URLSearchParams({ status: "published", ...params });
     const response = await fetch(`/api/articles?${query.toString()}`);
@@ -262,6 +277,17 @@ async function fetchArticles(params = {}) {
     }
 
     return response.json();
+}
+
+function fetchCategoryCached(category, limit) {
+    if (cmsBootstrap && Array.isArray(cmsBootstrap[category])) {
+        return Promise.resolve({ ok: true, articles: cmsBootstrap[category].slice(0, Number(limit) || 50) });
+    }
+    const key = `${category}:${limit}`;
+    if (!articleRequestCache.has(key)) {
+        articleRequestCache.set(key, fetchArticles({ category, limit: String(limit) }));
+    }
+    return articleRequestCache.get(key);
 }
 
 const noticeFallbackImages = {
@@ -281,24 +307,29 @@ async function hydrateNoticeBoard() {
 
     await Promise.all(columns.map(async (column) => {
         const category = column.dataset.noticeFeed;
-        const data = await fetchArticles({ category, limit: category === "investment" ? "50" : "5" });
+        const hasBootstrap = Boolean(cmsBootstrap && Array.isArray(cmsBootstrap[category]));
+        const data = await fetchCategoryCached(category, category === "investment" ? 50 : 5);
         const body = column.querySelector(".notice-column-body");
 
         if (!data.articles.length) {
-            body.innerHTML = '<p class="notice-empty">暂无已发布内容</p>';
+            if (!hasBootstrap) {
+                body.innerHTML = '<p class="notice-empty">暂无已发布内容</p>';
+            }
             return;
         }
 
         if (category === "investment") {
-            setupInvestmentTabs(column, data.articles);
+            setupInvestmentTabs(column, data.articles, { skipInitialRender: hasBootstrap });
             return;
         }
 
-        renderNoticeFeed(column, data.articles, category);
+        if (!hasBootstrap) {
+            renderNoticeFeed(column, data.articles, category);
+        }
     }));
 }
 
-function setupInvestmentTabs(column, articles) {
+function setupInvestmentTabs(column, articles, options = {}) {
     const tabs = Array.from(column.querySelectorAll("[data-investment-tag]"));
     const fixedTags = new Set(investmentTags);
     let activeTabIndex = 0;
@@ -352,7 +383,11 @@ function setupInvestmentTabs(column, articles) {
     column.addEventListener("mouseenter", () => window.clearInterval(tabTimer));
     column.addEventListener("mouseleave", startTabTimer);
 
-    activateTab(rotatingTabs[0], false);
+    if (options.skipInitialRender) {
+        activeTabIndex = tabs.indexOf(rotatingTabs[0]);
+    } else {
+        activateTab(rotatingTabs[0], false);
+    }
     startTabTimer();
 }
 
@@ -365,7 +400,10 @@ async function hydrateListFeeds() {
 
     await Promise.all(feeds.map(async (feed) => {
         const category = feed.dataset.listFeed;
-        const data = await fetchArticles({ category, limit: "5" });
+        if (cmsBootstrap && Array.isArray(cmsBootstrap[category])) {
+            return;
+        }
+        const data = await fetchCategoryCached(category, 5);
         const list = feed.querySelector(".compact-list");
 
         if (!data.articles.length) {
@@ -420,12 +458,17 @@ async function hydrateNewsShowcase() {
         return;
     }
 
+    const hasBootstrap = Boolean(
+        cmsBootstrap && Array.isArray(cmsBootstrap.auction) && Array.isArray(cmsBootstrap.investment)
+    );
     const groups = await Promise.all([
-        fetchArticles({ category: "auction", limit: "4" }),
-        fetchArticles({ category: "investment", limit: "4" }),
+        fetchCategoryCached("auction", 5),
+        fetchCategoryCached("investment", 50),
     ]);
-    const articles = groups
-        .flatMap((group) => group.articles || [])
+    const articles = [
+        ...(groups[0].articles || []).slice(0, 4),
+        ...(groups[1].articles || []).slice(0, 4),
+    ]
         .sort((a, b) => (b.published_at || "").localeCompare(a.published_at || ""))
         .slice(0, 8);
 
@@ -439,19 +482,29 @@ async function hydrateNewsShowcase() {
     let activeNews = 0;
     let newsTimer;
 
-    visual.innerHTML = `
-        ${articles.map((article, index) => {
-            const image = article.cover_image || noticeFallbackImages[article.category] || noticeFallbackImages.industry;
-            return `
-                <a class="news-slide${index === 0 ? " active" : ""}" href="${escapeHtml(articleUrl(article))}"${articleTarget(article)}>
-                    <img src="${escapeHtml(image)}" alt="${escapeHtml(article.title)}">
-                </a>
-            `;
-        }).join("")}
-        <div class="news-dots" aria-label="新闻轮播切换">
-            ${articles.map((_, index) => `<button class="${index === 0 ? "active" : ""}" type="button" aria-label="查看新闻 ${index + 1}"></button>`).join("")}
-        </div>
-    `;
+    if (!hasBootstrap) {
+        visual.innerHTML = `
+            ${articles.map((article, index) => {
+                const image = article.cover_image || noticeFallbackImages[article.category] || noticeFallbackImages.industry;
+                return `
+                    <a class="news-slide${index === 0 ? " active" : ""}" href="${escapeHtml(articleUrl(article))}"${articleTarget(article)}>
+                        <img src="${escapeHtml(image)}" alt="${escapeHtml(article.title)}">
+                    </a>
+                `;
+            }).join("")}
+            <div class="news-dots" aria-label="新闻轮播切换">
+                ${articles.map((_, index) => `<button class="${index === 0 ? "active" : ""}" type="button" aria-label="查看新闻 ${index + 1}"></button>`).join("")}
+            </div>
+        `;
+
+        headlines.innerHTML = articles.slice(1, 4).map((article) => `
+            <a href="${escapeHtml(articleUrl(article))}"${articleTarget(article)}>
+                <span>热门</span>
+                <strong>${escapeHtml(article.title)}</strong>
+                <time>${escapeHtml(article.published_at || "")}</time>
+            </a>
+        `).join("");
+    }
 
     function renderSummary(index) {
         const article = articles[index];
@@ -479,6 +532,9 @@ async function hydrateNewsShowcase() {
 
     function startNewsTimer() {
         window.clearInterval(newsTimer);
+        if (articles.length < 2) {
+            return;
+        }
         newsTimer = window.setInterval(() => showNews(activeNews + 1), 5200);
     }
 
@@ -489,15 +545,9 @@ async function hydrateNewsShowcase() {
         });
     });
 
-    headlines.innerHTML = articles.slice(1, 4).map((article) => `
-        <a href="${escapeHtml(articleUrl(article))}"${articleTarget(article)}>
-            <span>热门</span>
-            <strong>${escapeHtml(article.title)}</strong>
-            <time>${escapeHtml(article.published_at || "")}</time>
-        </a>
-    `).join("");
-
-    renderSummary(0);
+    if (!hasBootstrap) {
+        renderSummary(0);
+    }
     startNewsTimer();
 }
 
