@@ -726,11 +726,95 @@ async function hydrateArticleDetail() {
         body.innerHTML = looksLikeHtml(content)
             ? sanitizeRichHtml(content)
             : content.split(/\n+/).filter(Boolean).map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join("");
+
+        hydrateArticleMaterials(id).catch(() => {});
     } catch (loadError) {
         error.textContent = loadError.message;
     }
 }
 
+function formatMaterialBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) {
+        return `${n} B`;
+    }
+    if (n < 1024 * 1024) {
+        return `${(n / 1024).toFixed(1)} KB`;
+    }
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function hydrateArticleMaterials(articleId) {
+    const container = document.querySelector("#articleMaterials");
+    if (!container) {
+        return;
+    }
+    const response = await fetch(`/api/materials?article_id=${encodeURIComponent(articleId)}`, {
+        credentials: "same-origin",
+    });
+    if (!response.ok) {
+        return;
+    }
+    const data = await response.json();
+    const items = data.materials || [];
+    if (!items.length) {
+        return;
+    }
+
+    const nextUrl = encodeURIComponent(`article.html?id=${articleId}`);
+    container.innerHTML = `
+        <div class="article-materials-head">
+            <h3>相关响应文件与材料下载</h3>
+            <span>${data.requires_login ? "需登录经审核的拍卖人员账号下载" : "当前账号已获下载权限"}</span>
+        </div>
+        <div class="article-materials-list">
+            ${items.map((item) => `
+                <div class="article-material-item">
+                    <div>
+                        <strong>${escapeHtml(item.title)}</strong>
+                        <p>${escapeHtml(item.original_name)} · ${formatMaterialBytes(item.file_size)}${item.summary ? ` · ${escapeHtml(item.summary)}` : ""}</p>
+                    </div>
+                    ${data.requires_login
+                        ? `<a class="btn primary" href="/login?next=${nextUrl}">登录后下载</a>`
+                        : `<a class="btn primary" href="/api/materials/${item.id}/download">下载材料</a>`}
+                </div>
+            `).join("")}
+        </div>
+    `;
+    container.classList.remove("hidden");
+}
+
+async function refreshAuthNav() {
+    const navLinks = Array.from(document.querySelectorAll("[data-auth-nav]"));
+    if (!navLinks.length) {
+        return;
+    }
+    try {
+        const response = await fetch("/api/auth/me", { credentials: "same-origin" });
+        if (!response.ok) {
+            return;
+        }
+        const data = await response.json();
+        const user = data.ok ? data.user : null;
+        navLinks.forEach((link) => {
+            if (user) {
+                link.href = user.is_admin ? "/admin" : "/materials";
+                link.textContent = user.is_admin ? "管理后台" : "资料中心";
+                link.classList.add("logged-in");
+            } else {
+                link.href = "/login";
+                link.textContent = "用户登录";
+                link.classList.remove("logged-in");
+            }
+        });
+    } catch {
+        // Keep default login link if API is unavailable in static preview.
+    }
+}
+
+window.refreshAuthNav = refreshAuthNav;
+
+refreshAuthNav().catch(() => {});
 hydrateNoticeBoard().catch(() => {});
 hydrateListFeeds().catch(() => {});
 hydrateNewsShowcase().catch(() => {});

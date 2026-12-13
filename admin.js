@@ -24,7 +24,29 @@ const inquiryStatusLabels = {
 const state = {
     articles: [],
     inquiries: [],
+    materials: [],
+    members: [],
+    downloadLogs: [],
     currentView: "dashboard",
+};
+
+const userStatusLabels = {
+    pending: "待审核",
+    active: "已通过",
+    rejected: "已驳回",
+    disabled: "已停用",
+};
+
+const userTypeLabels = {
+    internal: "内部/合作拍卖人员",
+    external: "外部竞买/响应方",
+};
+
+const userRoleLabels = {
+    super_admin: "超级管理员",
+    admin: "管理员",
+    editor: "内容编辑",
+    member: "拍卖人员",
 };
 
 const IMAGE_UPLOAD_MAX_BYTES = 5 * 1024 * 1024;
@@ -41,6 +63,8 @@ const panels = {
     dashboard: document.querySelector("#dashboardPanel"),
     articles: document.querySelector("#articlesPanel"),
     inquiries: document.querySelector("#inquiriesPanel"),
+    materials: document.querySelector("#materialsPanel"),
+    members: document.querySelector("#membersPanel"),
     editor: document.querySelector("#editorPanel"),
     settings: document.querySelector("#settingsPanel"),
 };
@@ -321,6 +345,8 @@ function switchView(view) {
         dashboard: ["工作台", "管理公告、动态、招商信息和案例内容。"],
         articles: ["内容管理", "筛选、编辑、发布或下架内容。"],
         inquiries: ["客户需求", "查看官网表单提交，并记录后续联系状态。"],
+        materials: ["响应文件管理", "上传、维护并上下架供拍卖人员下载的响应文件与材料。"],
+        members: ["人员审核与日志", "审核前台注册的拍卖人员账号、开通内部账号并查看下载留痕。"],
         editor: ["内容编辑", "填写标题、栏目、摘要和发布状态。"],
         settings: ["账号设置", "维护管理员登录密码。"],
     };
@@ -333,15 +359,33 @@ function switchView(view) {
     if (view === "inquiries") {
         loadInquiries();
     }
+    if (view === "materials") {
+        loadArticles().then(populateMaterialArticleOptions).catch(() => {});
+        loadMaterials();
+    }
+    if (view === "members") {
+        loadMembers();
+        loadDownloadLogs();
+    }
 }
 
 async function checkLogin() {
     const data = await request("/api/admin/me");
     if (data.user) {
+        if (!data.user.is_admin) {
+            adminView.classList.add("hidden");
+            loginView.classList.remove("hidden");
+            showMessage(document.querySelector("#loginMessage"), "当前登录的是拍卖人员账号，正在前往资料下载中心...", false);
+            window.setTimeout(() => {
+                window.location.href = "/materials";
+            }, 900);
+            return;
+        }
         loginView.classList.add("hidden");
         adminView.classList.remove("hidden");
-        userInfo.textContent = `${data.user.username} · ${data.user.role === "super_admin" ? "超级管理员" : "普通编辑"}`;
+        userInfo.textContent = `${data.user.display_name || data.user.username} · ${userRoleLabels[data.user.role] || data.user.role}`;
         switchView("dashboard");
+        loadMembers().catch(() => {});
     } else {
         adminView.classList.add("hidden");
         loginView.classList.remove("hidden");
@@ -869,6 +913,360 @@ document.querySelector("#passwordForm").addEventListener("submit", async (event)
         });
         form.reset();
         showMessage(message, "密码已更新，其他设备上的后台登录已退出。");
+    } catch (error) {
+        showMessage(message, error.message, true);
+    }
+});
+
+function formatFileSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) {
+        return `${n} B`;
+    }
+    if (n < 1024 * 1024) {
+        return `${(n / 1024).toFixed(1)} KB`;
+    }
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function populateMaterialArticleOptions() {
+    const select = document.querySelector("#materialArticleSelect");
+    if (!select) {
+        return;
+    }
+    const currentVal = select.value;
+    const candidates = state.articles.filter((a) => a.category === "auction" || a.category === "investment");
+    select.innerHTML = '<option value="">不关联具体公告</option>' + candidates.map((a) =>
+        `<option value="${a.id}">[${categoryLabels[a.category] || a.category}] ${escapeHtml(a.title)} (${formatDate(a.published_at)})</option>`
+    ).join("");
+    if (currentVal) {
+        select.value = currentVal;
+    }
+}
+
+function resetMaterialForm() {
+    const form = document.querySelector("#materialForm");
+    form.reset();
+    form.elements.id.value = "";
+    document.querySelector("#materialFormTitle").textContent = "上传响应文件 / 项目材料";
+    document.querySelector("#materialCurrentFile").textContent = "";
+    showMessage(document.querySelector("#materialMessage"), "");
+}
+
+function fillMaterialForm(material) {
+    const form = document.querySelector("#materialForm");
+    form.elements.id.value = material.id;
+    form.elements.title.value = material.title || "";
+    form.elements.project_name.value = material.project_name || "";
+    form.elements.category.value = material.category || "响应文件";
+    form.elements.status.value = material.status || "published";
+    form.elements.article_id.value = material.article_id ? String(material.article_id) : "";
+    form.elements.sort_order.value = material.sort_order || 0;
+    form.elements.summary.value = material.summary || "";
+    document.querySelector("#materialFileInput").value = "";
+    document.querySelector("#materialFormTitle").textContent = `编辑资料 #${material.id}`;
+    document.querySelector("#materialCurrentFile").textContent = `当前文件：${material.original_name}（${formatFileSize(material.file_size)}）`;
+    showMessage(document.querySelector("#materialMessage"), "");
+    form.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function loadMaterials() {
+    const status = document.querySelector("#materialStatusFilter").value;
+    const params = new URLSearchParams();
+    if (status) {
+        params.set("status", status);
+    }
+    const data = await request(`/api/admin/materials?${params.toString()}`);
+    state.materials = data.materials || [];
+    renderMaterialRows();
+}
+
+function renderMaterialRows() {
+    const rows = document.querySelector("#materialRows");
+    if (!state.materials.length) {
+        rows.innerHTML = '<tr><td colspan="6">暂无响应文件，请在上方表单上传。</td></tr>';
+        return;
+    }
+    rows.innerHTML = state.materials.map((item) => `
+        <tr>
+            <td><strong>${escapeHtml(item.title)}</strong>${item.project_name ? `<br><span class="field-note">项目：${escapeHtml(item.project_name)}</span>` : ""}</td>
+            <td>${escapeHtml(item.category)}</td>
+            <td>${escapeHtml(item.original_name)}<br><span class="field-note">${formatFileSize(item.file_size)} · ${escapeHtml(formatDateTime(item.updated_at))}</span></td>
+            <td>${item.article_id ? `<a href="article.html?id=${item.article_id}" target="_blank" rel="noopener">${escapeHtml(item.article_title || `公告 #${item.article_id}`)}</a>` : "-"}</td>
+            <td><span class="status-pill ${item.status === "published" ? "active" : "disabled"}">${item.status === "published" ? "已上架" : "已下架"}</span><br><span class="field-note">下载 ${item.download_count || 0} 次</span></td>
+            <td>
+                <div class="inline-actions">
+                    <button class="admin-btn light sm" type="button" data-edit-material="${item.id}">编辑</button>
+                    <button class="admin-btn light sm" type="button" data-toggle-material="${item.id}" data-next-status="${item.status === "published" ? "archived" : "published"}">${item.status === "published" ? "下架" : "上架"}</button>
+                    <a class="admin-btn light sm" href="/api/materials/${item.id}/download">下载</a>
+                    <button class="admin-btn danger sm" type="button" data-delete-material="${item.id}">删除</button>
+                </div>
+            </td>
+        </tr>
+    `).join("");
+}
+
+async function loadMembers() {
+    const status = document.querySelector("#memberStatusFilter").value;
+    const params = new URLSearchParams();
+    if (status) {
+        params.set("status", status);
+    }
+    const data = await request(`/api/admin/users?${params.toString()}`);
+    state.members = data.users || [];
+    const counts = data.counts || {};
+    const badge = document.querySelector("#pendingUsersBadge");
+    if (badge) {
+        badge.textContent = String(counts.pending || 0);
+        badge.classList.toggle("hidden", !counts.pending);
+    }
+    const summary = document.querySelector("#memberSummary");
+    if (summary) {
+        summary.innerHTML = `
+            <span>待审核：${counts.pending || 0}</span>
+            <span>已通过：${counts.active || 0}</span>
+            <span>已驳回：${counts.rejected || 0}</span>
+            <span>已停用：${counts.disabled || 0}</span>
+        `;
+    }
+    renderMemberRows();
+}
+
+function renderMemberRows() {
+    const rows = document.querySelector("#memberRows");
+    if (!state.members.length) {
+        rows.innerHTML = '<tr><td colspan="6">暂无匹配的人员账号。</td></tr>';
+        return;
+    }
+    rows.innerHTML = state.members.map((u) => `
+        <tr>
+            <td><strong>${escapeHtml(u.display_name || u.username)}</strong><br><span class="field-note">${escapeHtml(u.company || "-")}</span></td>
+            <td>${escapeHtml(u.phone || u.username)}${u.phone && u.phone !== u.username ? `<br><span class="field-note">账号：${escapeHtml(u.username)}</span>` : ""}</td>
+            <td>${escapeHtml(userTypeLabels[u.user_type] || u.user_type)}<br><span class="field-note">${escapeHtml(userRoleLabels[u.role] || u.role)}</span></td>
+            <td><span class="status-pill ${escapeHtml(u.status)}">${userStatusLabels[u.status] || u.status}</span>${u.review_note ? `<br><span class="field-note">备注：${escapeHtml(u.review_note)}</span>` : ""}</td>
+            <td>${escapeHtml(formatDateTime(u.created_at))}</td>
+            <td>
+                <div class="inline-actions">
+                    ${u.status !== "active" ? `<button class="admin-btn success sm" type="button" data-approve-user="${u.id}">通过</button>` : ""}
+                    ${u.status === "pending" ? `<button class="admin-btn danger sm" type="button" data-reject-user="${u.id}">驳回</button>` : ""}
+                    ${u.status === "active" ? `<button class="admin-btn light sm" type="button" data-disable-user="${u.id}">停用</button>` : ""}
+                    <button class="admin-btn light sm" type="button" data-reset-user-pwd="${u.id}">重置密码</button>
+                    <button class="admin-btn danger sm" type="button" data-delete-user="${u.id}">删除</button>
+                </div>
+            </td>
+        </tr>
+    `).join("");
+}
+
+async function loadDownloadLogs() {
+    const data = await request("/api/admin/download-logs?limit=100");
+    state.downloadLogs = data.logs || [];
+    const rows = document.querySelector("#downloadLogRows");
+    if (!state.downloadLogs.length) {
+        rows.innerHTML = '<tr><td colspan="5">暂无文件下载记录。</td></tr>';
+        return;
+    }
+    rows.innerHTML = state.downloadLogs.map((log) => `
+        <tr>
+            <td><strong>${escapeHtml(log.display_name || log.username)}</strong><br><span class="field-note">${escapeHtml(log.company || "-")}</span></td>
+            <td>${escapeHtml(log.phone || log.username)}</td>
+            <td><strong>${escapeHtml(log.material_title)}</strong><br><span class="field-note">${escapeHtml(log.original_name)}</span></td>
+            <td>${escapeHtml(log.source_ip || "-")}</td>
+            <td>${escapeHtml(formatDateTime(log.downloaded_at))}</td>
+        </tr>
+    `).join("");
+}
+
+document.querySelector("#materialForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const message = document.querySelector("#materialMessage");
+    const submitBtn = form.querySelector('button[type="submit"]');
+    const id = form.elements.id.value;
+    const fileInput = document.querySelector("#materialFileInput");
+    const file = fileInput.files[0];
+
+    if (!id && !file) {
+        showMessage(message, "请选择要上传的响应文件。", true);
+        return;
+    }
+    if (file && file.size > 20 * 1024 * 1024) {
+        showMessage(message, "单个文件不能超过 20MB。", true);
+        return;
+    }
+
+    const formData = new FormData();
+    formData.append("title", form.elements.title.value.trim());
+    formData.append("project_name", form.elements.project_name.value.trim());
+    formData.append("category", form.elements.category.value);
+    formData.append("status", form.elements.status.value);
+    formData.append("article_id", form.elements.article_id.value);
+    formData.append("sort_order", form.elements.sort_order.value || "0");
+    formData.append("summary", form.elements.summary.value.trim());
+    if (file) {
+        formData.append("file", file, file.name);
+    }
+
+    submitBtn.disabled = true;
+    showMessage(message, "正在上传保存，请稍候...");
+    try {
+        const response = await fetch(id ? `/api/admin/materials/${id}` : "/api/admin/materials", {
+            method: "POST",
+            credentials: "same-origin",
+            body: formData,
+        });
+        const data = await response.json();
+        if (!response.ok || data.ok === false) {
+            throw new Error(data.message || "保存失败");
+        }
+        resetMaterialForm();
+        showMessage(message, "资料已保存，已上架文件会立即在拍卖资料中心可见。");
+        await loadMaterials();
+    } catch (error) {
+        showMessage(message, error.message, true);
+    } finally {
+        submitBtn.disabled = false;
+    }
+});
+
+document.querySelector("#resetMaterialFormBtn").addEventListener("click", resetMaterialForm);
+document.querySelector("#materialStatusFilter").addEventListener("change", loadMaterials);
+document.querySelector("#refreshMaterialsBtn").addEventListener("click", loadMaterials);
+
+document.querySelector("#materialRows").addEventListener("click", async (event) => {
+    const message = document.querySelector("#materialMessage");
+    const editId = event.target.dataset.editMaterial;
+    const toggleId = event.target.dataset.toggleMaterial;
+    const deleteId = event.target.dataset.deleteMaterial;
+
+    if (editId) {
+        const item = state.materials.find((m) => String(m.id) === editId);
+        if (item) {
+            fillMaterialForm(item);
+        }
+        return;
+    }
+    if (toggleId) {
+        try {
+            await request(`/api/admin/materials/${toggleId}`, {
+                method: "PUT",
+                body: JSON.stringify({ status: event.target.dataset.nextStatus }),
+            });
+            showMessage(message, "资料状态已更新。");
+            await loadMaterials();
+        } catch (error) {
+            showMessage(message, error.message, true);
+        }
+        return;
+    }
+    if (deleteId && confirm("确定删除这份资料及服务器文件吗？")) {
+        try {
+            await request(`/api/admin/materials/${deleteId}`, { method: "DELETE" });
+            showMessage(message, "资料已删除。");
+            await loadMaterials();
+        } catch (error) {
+            showMessage(message, error.message, true);
+        }
+    }
+});
+
+document.querySelector("#memberStatusFilter").addEventListener("change", loadMembers);
+document.querySelector("#refreshMembersBtn").addEventListener("click", () => {
+    loadMembers();
+    loadDownloadLogs();
+});
+document.querySelector("#refreshLogsBtn").addEventListener("click", loadDownloadLogs);
+
+document.querySelector("#toggleCreateMemberBtn").addEventListener("click", () => {
+    document.querySelector("#createMemberCard").classList.toggle("hidden");
+});
+document.querySelector("#cancelCreateMemberBtn").addEventListener("click", () => {
+    document.querySelector("#createMemberCard").classList.add("hidden");
+    document.querySelector("#createMemberForm").reset();
+});
+
+document.querySelector("#createMemberForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const message = document.querySelector("#memberMessage");
+    try {
+        await request("/api/admin/users", {
+            method: "POST",
+            body: JSON.stringify({
+                company: form.elements.company.value.trim(),
+                display_name: form.elements.display_name.value.trim(),
+                phone: form.elements.phone.value.trim(),
+                password: form.elements.password.value,
+                user_type: form.elements.user_type.value,
+                role: form.elements.role.value,
+            }),
+        });
+        form.reset();
+        document.querySelector("#createMemberCard").classList.add("hidden");
+        showMessage(message, "账号已创建并直接启用。");
+        await loadMembers();
+    } catch (error) {
+        showMessage(message, error.message, true);
+    }
+});
+
+document.querySelector("#memberRows").addEventListener("click", async (event) => {
+    const message = document.querySelector("#memberMessage");
+    const approveId = event.target.dataset.approveUser;
+    const rejectId = event.target.dataset.rejectUser;
+    const disableId = event.target.dataset.disableUser;
+    const resetPwdId = event.target.dataset.resetUserPwd;
+    const deleteId = event.target.dataset.deleteUser;
+
+    try {
+        if (approveId) {
+            await request(`/api/admin/users/${approveId}`, {
+                method: "PUT",
+                body: JSON.stringify({ status: "active", review_note: "" }),
+            });
+            showMessage(message, "审核已通过，该账号现可登录下载响应文件。");
+            await loadMembers();
+            return;
+        }
+        if (rejectId) {
+            const note = prompt("请输入驳回原因（可选）：", "");
+            if (note === null) {
+                return;
+            }
+            await request(`/api/admin/users/${rejectId}`, {
+                method: "PUT",
+                body: JSON.stringify({ status: "rejected", review_note: note.trim() }),
+            });
+            showMessage(message, "已驳回该注册申请。");
+            await loadMembers();
+            return;
+        }
+        if (disableId && confirm("确定停用该账号吗？停用后对方将立即退出登录且无法下载文件。")) {
+            await request(`/api/admin/users/${disableId}`, {
+                method: "PUT",
+                body: JSON.stringify({ status: "disabled" }),
+            });
+            showMessage(message, "账号已停用。");
+            await loadMembers();
+            return;
+        }
+        if (resetPwdId) {
+            const nextPwd = prompt("请输入新密码（至少 8 位，同时包含字母和数字）：");
+            if (!nextPwd) {
+                return;
+            }
+            await request(`/api/admin/users/${resetPwdId}`, {
+                method: "PUT",
+                body: JSON.stringify({ new_password: nextPwd.trim() }),
+            });
+            showMessage(message, "密码已重置，对方旧会话已失效。");
+            return;
+        }
+        if (deleteId && confirm("确定永久删除该账号吗？")) {
+            await request(`/api/admin/users/${deleteId}`, { method: "DELETE" });
+            showMessage(message, "账号已删除。");
+            await loadMembers();
+        }
     } catch (error) {
         showMessage(message, error.message, true);
     }

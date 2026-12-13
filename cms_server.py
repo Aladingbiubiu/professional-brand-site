@@ -15,17 +15,19 @@ from html import escape as html_escape
 from http import cookies
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 from xml.sax.saxutils import escape
 
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 UPLOAD_DIR = ROOT / "uploads"
+MATERIALS_DIR = DATA_DIR / "materials"
 DB_PATH = DATA_DIR / "content.db"
 SITE_URL = os.environ.get("SITE_URL", "https://zhongxinpm.cn").rstrip("/")
 SESSION_SECONDS = 60 * 60 * 8
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_MATERIAL_BYTES = 20 * 1024 * 1024
 CATEGORIES = {"auction", "industry", "investment", "case", "law", "wechat"}
 INVESTMENT_TAGS = ["房地产", "车辆", "物资设备", "产权", "租赁权", "其他"]
 NOTICE_FALLBACK_IMAGES = {
@@ -37,7 +39,16 @@ NOTICE_FALLBACK_IMAGES = {
 }
 STATUSES = {"draft", "published", "archived"}
 INQUIRY_STATUSES = {"new", "contacted", "closed"}
+ADMIN_ROLES = {"super_admin", "admin", "editor"}
+USER_ROLES = {"super_admin", "admin", "editor", "member"}
+USER_TYPES = {"external", "internal"}
+USER_STATUSES = {"pending", "active", "rejected", "disabled"}
+MATERIAL_CATEGORIES = {"响应文件", "竞买须知", "标的清单", "补充材料", "其他材料"}
+MATERIAL_STATUSES = {"published", "archived"}
+MATERIAL_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".rar"}
 INQUIRY_LAST_SUBMISSION: dict[str, datetime] = {}
+REGISTER_LAST_SUBMISSION: dict[str, datetime] = {}
+LOGIN_FAILURES: dict[str, list[datetime]] = {}
 
 
 def now_iso() -> str:
@@ -289,9 +300,74 @@ def inquiry_row_to_dict(row: sqlite3.Row) -> dict:
     }
 
 
+def user_row_to_dict(row: sqlite3.Row) -> dict:
+    role = row["role"]
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "role": role,
+        "is_admin": role in ADMIN_ROLES,
+        "display_name": row["display_name"] or "",
+        "company": row["company"] or "",
+        "phone": row["phone"] or "",
+        "user_type": row["user_type"] or "external",
+        "status": row["status"] or "active",
+        "review_note": row["review_note"] or "",
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"] or row["created_at"],
+    }
+
+
+def material_row_to_dict(row: sqlite3.Row, include_internal: bool = False) -> dict:
+    keys = row.keys()
+    item = {
+        "id": row["id"],
+        "title": row["title"],
+        "project_name": row["project_name"] or "",
+        "category": row["category"] or "响应文件",
+        "article_id": row["article_id"],
+        "article_title": row["article_title"] if "article_title" in keys and row["article_title"] else "",
+        "summary": row["summary"] or "",
+        "original_name": row["original_name"],
+        "file_size": row["file_size"] or 0,
+        "status": row["status"],
+        "sort_order": row["sort_order"] or 0,
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+    if include_internal:
+        item["uploaded_by"] = row["uploaded_by"] or ""
+        item["download_count"] = row["download_count"] if "download_count" in keys else 0
+    return item
+
+
+def download_log_row_to_dict(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "user_id": row["user_id"],
+        "username": row["username"],
+        "display_name": row["display_name"] or "",
+        "company": row["company"] or "",
+        "phone": row["phone"] or "",
+        "material_id": row["material_id"],
+        "material_title": row["material_title"],
+        "original_name": row["original_name"],
+        "source_ip": row["source_ip"] or "",
+        "downloaded_at": row["downloaded_at"],
+    }
+
+
+def ensure_columns(conn: sqlite3.Connection, table: str, definitions: list[tuple[str, str]]) -> None:
+    existing = {row[1] for row in conn.execute(f"pragma table_info({table})").fetchall()}
+    for col_name, col_def in definitions:
+        if col_name not in existing:
+            conn.execute(f"alter table {table} add column {col_name} {col_def}")
+
+
 def init_db() -> None:
     DATA_DIR.mkdir(exist_ok=True)
     UPLOAD_DIR.mkdir(exist_ok=True)
+    MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
 
     with db() as conn:
         conn.executescript(
@@ -301,7 +377,14 @@ def init_db() -> None:
                 username text not null unique,
                 password_hash text not null,
                 role text not null default 'editor',
-                created_at text not null
+                display_name text not null default '',
+                company text not null default '',
+                phone text not null default '',
+                user_type text not null default 'external',
+                status text not null default 'active',
+                review_note text not null default '',
+                created_at text not null,
+                updated_at text not null default ''
             );
 
             create table if not exists sessions (
@@ -340,15 +423,65 @@ def init_db() -> None:
                 created_at text not null,
                 updated_at text not null
             );
+
+            create table if not exists materials (
+                id integer primary key autoincrement,
+                title text not null,
+                project_name text not null default '',
+                category text not null default '响应文件',
+                article_id integer,
+                summary text not null default '',
+                original_name text not null,
+                stored_name text not null,
+                file_size integer not null default 0,
+                status text not null default 'published',
+                sort_order integer not null default 0,
+                uploaded_by text not null default '',
+                created_at text not null,
+                updated_at text not null
+            );
+
+            create table if not exists download_logs (
+                id integer primary key autoincrement,
+                user_id integer not null,
+                username text not null,
+                display_name text not null default '',
+                company text not null default '',
+                phone text not null default '',
+                material_id integer not null,
+                material_title text not null,
+                original_name text not null,
+                source_ip text not null default '',
+                downloaded_at text not null
+            );
             """
+        )
+
+        ensure_columns(
+            conn,
+            "users",
+            [
+                ("display_name", "text not null default ''"),
+                ("company", "text not null default ''"),
+                ("phone", "text not null default ''"),
+                ("user_type", "text not null default 'external'"),
+                ("status", "text not null default 'active'"),
+                ("review_note", "text not null default ''"),
+                ("updated_at", "text not null default ''"),
+            ],
         )
 
         admin = conn.execute("select id from users where username = 'admin'").fetchone()
         if not admin:
             password = os.environ.get("CMS_ADMIN_PASSWORD", "admin123")
+            timestamp = now_iso()
             conn.execute(
-                "insert into users (username, password_hash, role, created_at) values (?, ?, ?, ?)",
-                ("admin", hash_password(password), "super_admin", now_iso()),
+                """
+                insert into users
+                (username, password_hash, role, display_name, company, user_type, status, created_at, updated_at)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("admin", hash_password(password), "super_admin", "系统管理员", "山东众信", "internal", "active", timestamp, timestamp),
             )
 
         count = conn.execute("select count(*) from articles").fetchone()[0]
@@ -392,13 +525,32 @@ def seed_articles(conn: sqlite3.Connection) -> None:
 class CMSHandler(SimpleHTTPRequestHandler):
     server_version = "ZhongxinCMS/1.0"
 
+    def is_blocked_static_path(self, route: str) -> bool:
+        cleaned = unquote(route).lstrip("/")
+        if not cleaned:
+            return False
+        parts = [part.lower() for part in Path(cleaned).parts]
+        if not parts:
+            return False
+        first = parts[0]
+        if first in {"data", ".git", "__pycache__"} or first.startswith("."):
+            return True
+        lower = cleaned.lower()
+        if lower.endswith((".py", ".pyc", ".db", ".sqlite", ".sqlite3", ".log", ".err", ".out", ".env")):
+            return True
+        return False
+
     def translate_path(self, path: str) -> str:
         parsed = urlparse(path)
         route = unquote(parsed.path)
         if route == "/admin":
             route = "/admin.html"
-        if route == "/article":
+        elif route == "/article":
             route = "/article.html"
+        elif route == "/login":
+            route = "/login.html"
+        elif route == "/materials":
+            route = "/materials.html"
         relative = route.lstrip("/") or "index.html"
         return str((ROOT / relative).resolve())
 
@@ -406,8 +558,20 @@ class CMSHandler(SimpleHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         super().end_headers()
 
+    def client_ip(self) -> str:
+        forwarded = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        return (self.headers.get("X-Real-IP") or forwarded or self.client_address[0] or "").strip()
+
+    def session_cookie_header(self, token: str, max_age: int) -> str:
+        proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
+        secure_flag = "; Secure" if proto == "https" else ""
+        return f"cms_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}{secure_flag}"
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if self.is_blocked_static_path(parsed.path):
+            self.send_error(404)
+            return
         if parsed.path in ("/", "/index.html"):
             self.handle_home()
             return
@@ -420,8 +584,15 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if parsed.path.startswith("/api/articles/"):
             self.handle_public_article(parsed.path)
             return
-        if parsed.path == "/api/admin/me":
+        if parsed.path in ("/api/auth/me", "/api/admin/me"):
             self.handle_me()
+            return
+        if parsed.path == "/api/materials":
+            self.handle_public_materials(parsed)
+            return
+        if re.fullmatch(r"/api/materials/\d+/download", parsed.path):
+            material_id = int(parsed.path.split("/")[3])
+            self.handle_download_material(material_id)
             return
         if parsed.path == "/api/admin/articles":
             self.handle_admin_articles(parsed)
@@ -429,10 +600,22 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/admin/inquiries":
             self.handle_admin_inquiries(parsed)
             return
+        if parsed.path == "/api/admin/materials":
+            self.handle_admin_materials(parsed)
+            return
+        if parsed.path == "/api/admin/users":
+            self.handle_admin_users(parsed)
+            return
+        if parsed.path == "/api/admin/download-logs":
+            self.handle_admin_download_logs(parsed)
+            return
         super().do_GET()
 
     def do_HEAD(self) -> None:
         parsed = urlparse(self.path)
+        if self.is_blocked_static_path(parsed.path):
+            self.send_error(404)
+            return
         if parsed.path in ("/", "/index.html"):
             self.handle_home(head_only=True)
             return
@@ -443,13 +626,16 @@ class CMSHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path == "/api/admin/login":
+        if parsed.path in ("/api/auth/login", "/api/admin/login"):
             self.handle_login()
             return
-        if parsed.path == "/api/admin/logout":
+        if parsed.path in ("/api/auth/logout", "/api/admin/logout"):
             self.handle_logout()
             return
-        if parsed.path == "/api/admin/password":
+        if parsed.path == "/api/auth/register":
+            self.handle_register()
+            return
+        if parsed.path in ("/api/auth/password", "/api/admin/password"):
             self.handle_change_password()
             return
         if parsed.path == "/api/admin/articles":
@@ -457,6 +643,15 @@ class CMSHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/admin/upload":
             self.handle_upload()
+            return
+        if parsed.path == "/api/admin/materials":
+            self.handle_admin_save_material()
+            return
+        if re.fullmatch(r"/api/admin/materials/\d+", parsed.path):
+            self.handle_admin_save_material(self.article_id_from_path(parsed.path))
+            return
+        if parsed.path == "/api/admin/users":
+            self.handle_admin_create_user()
             return
         if parsed.path == "/api/inquiries":
             self.handle_submit_inquiry()
@@ -471,6 +666,12 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if parsed.path.startswith("/api/admin/inquiries/"):
             self.handle_update_inquiry(self.article_id_from_path(parsed.path))
             return
+        if parsed.path.startswith("/api/admin/materials/"):
+            self.handle_admin_update_material(self.article_id_from_path(parsed.path))
+            return
+        if parsed.path.startswith("/api/admin/users/"):
+            self.handle_admin_update_user(self.article_id_from_path(parsed.path))
+            return
         self.not_found()
 
     def do_DELETE(self) -> None:
@@ -480,7 +681,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
             if not article_id:
                 self.error_json(400, "无效文章 ID")
                 return
-            if not self.require_user():
+            if not self.require_admin():
                 return
             with db() as conn:
                 conn.execute("delete from articles where id = ?", (article_id,))
@@ -491,11 +692,17 @@ class CMSHandler(SimpleHTTPRequestHandler):
             if not inquiry_id:
                 self.error_json(400, "无效需求 ID")
                 return
-            if not self.require_user():
+            if not self.require_admin():
                 return
             with db() as conn:
                 conn.execute("delete from inquiries where id = ?", (inquiry_id,))
             self.write_json({"ok": True})
+            return
+        if parsed.path.startswith("/api/admin/materials/"):
+            self.handle_admin_delete_material(self.article_id_from_path(parsed.path))
+            return
+        if parsed.path.startswith("/api/admin/users/"):
+            self.handle_admin_delete_user(self.article_id_from_path(parsed.path))
             return
         self.not_found()
 
@@ -563,7 +770,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
                 """
                 select users.* from sessions
                 join users on users.id = sessions.user_id
-                where sessions.token = ? and sessions.expires_at > ?
+                where sessions.token = ? and sessions.expires_at > ? and users.status = 'active'
                 """,
                 (token, now_iso()),
             ).fetchone()
@@ -573,6 +780,15 @@ class CMSHandler(SimpleHTTPRequestHandler):
         user = self.current_user()
         if not user:
             self.error_json(401, "请先登录")
+            return None
+        return user
+
+    def require_admin(self) -> sqlite3.Row | None:
+        user = self.require_user()
+        if not user:
+            return None
+        if user["role"] not in ADMIN_ROLES:
+            self.error_json(403, "当前账号无管理后台权限")
             return None
         return user
 
@@ -702,10 +918,10 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if not user:
             self.write_json({"ok": True, "user": None})
             return
-        self.write_json({"ok": True, "user": {"username": user["username"], "role": user["role"]}})
+        self.write_json({"ok": True, "user": user_row_to_dict(user)})
 
     def handle_admin_articles(self, parsed) -> None:
-        if not self.require_user():
+        if not self.require_admin():
             return
         qs = parse_qs(parsed.query)
         category = qs.get("category", [""])[0]
@@ -812,7 +1028,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
             print(f"Inquiry email notification failed: {exc}")
 
     def handle_admin_inquiries(self, parsed) -> None:
-        if not self.require_user():
+        if not self.require_admin():
             return
         qs = parse_qs(parsed.query)
         status = qs.get("status", [""])[0]
@@ -829,7 +1045,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if not inquiry_id:
             self.error_json(400, "无效需求 ID")
             return
-        if not self.require_user():
+        if not self.require_admin():
             return
         payload = self.read_json()
         status = payload.get("status") or ""
@@ -847,28 +1063,140 @@ class CMSHandler(SimpleHTTPRequestHandler):
             return
         self.write_json({"ok": True, "inquiry": inquiry_row_to_dict(row)})
 
+    def is_login_rate_limited(self, key: str) -> bool:
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(minutes=10)
+        recent = [ts for ts in LOGIN_FAILURES.get(key, []) if ts > cutoff]
+        LOGIN_FAILURES[key] = recent
+        return len(recent) >= 8
+
+    def record_login_failure(self, key: str) -> None:
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(minutes=10)
+        recent = [ts for ts in LOGIN_FAILURES.get(key, []) if ts > cutoff]
+        recent.append(now)
+        LOGIN_FAILURES[key] = recent
+
     def handle_login(self) -> None:
         payload = self.read_json()
-        username = (payload.get("username") or "").strip()
+        account = (payload.get("username") or "").strip()
         password = payload.get("password") or ""
+        if not account or not password:
+            self.error_json(400, "请输入账号/手机号和密码")
+            return
+        ip = self.client_ip()
+        ip_key = f"ip:{ip}"
+        acct_key = f"acct:{ip}:{account.lower()}"
+        if self.is_login_rate_limited(ip_key) or self.is_login_rate_limited(acct_key):
+            self.error_json(429, "登录失败次数过多，请 10 分钟后再试")
+            return
+
         with db() as conn:
-            user = conn.execute("select * from users where username = ?", (username,)).fetchone()
+            user = conn.execute(
+                "select * from users where username = ? or (phone != '' and phone = ?) limit 1",
+                (account, account),
+            ).fetchone()
             if not user or not verify_password(password, user["password_hash"]):
+                self.record_login_failure(ip_key)
+                self.record_login_failure(acct_key)
                 self.error_json(401, "账号或密码错误")
                 return
+            user_status = user["status"] or "active"
+            if user_status == "pending":
+                self.error_json(403, "您的注册申请正在等待管理员审核，审核通过后即可登录下载资料。如有加急需求请联系 15963107578。")
+                return
+            if user_status == "rejected":
+                note = (user["review_note"] or "").strip()
+                reason = f"（原因：{note}）" if note else ""
+                self.error_json(403, f"您的注册申请未通过审核{reason}，如有疑问请联系 15963107578。")
+                return
+            if user_status != "active":
+                self.error_json(403, "该账号已被停用，如有疑问请联系管理员（15963107578）。")
+                return
+
+            LOGIN_FAILURES.pop(acct_key, None)
             token = secrets.token_urlsafe(32)
             expires = datetime.now(timezone.utc) + timedelta(seconds=SESSION_SECONDS)
             conn.execute(
                 "insert into sessions (token, user_id, expires_at, created_at) values (?, ?, ?, ?)",
                 (token, user["id"], expires.replace(microsecond=0).isoformat(), now_iso()),
             )
-        body = json_bytes({"ok": True, "user": {"username": user["username"], "role": user["role"]}})
+        user_info = user_row_to_dict(user)
+        redirect_to = "/admin" if user_info["is_admin"] else "/materials"
+        body = json_bytes({"ok": True, "user": user_info, "redirect": redirect_to})
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Set-Cookie", f"cms_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_SECONDS}")
+        self.send_header("Set-Cookie", self.session_cookie_header(token, SESSION_SECONDS))
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def handle_register(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0 or length > 16 * 1024:
+            self.error_json(400, "提交内容无效")
+            return
+        payload = self.read_json()
+        if payload.get("website"):
+            self.write_json({"ok": True, "message": "注册申请已提交，请等待管理员审核。"})
+            return
+
+        company = (payload.get("company") or "").strip()
+        display_name = (payload.get("display_name") or "").strip()
+        phone = re.sub(r"\s+", "", (payload.get("phone") or "").strip())
+        password = payload.get("password") or ""
+        user_type = (payload.get("user_type") or "external").strip()
+        if user_type not in USER_TYPES:
+            user_type = "external"
+
+        if not company or not display_name or not phone or not password:
+            self.error_json(400, "请完整填写单位名称、姓名、手机号和密码")
+            return
+        if len(company) > 120 or len(display_name) > 50:
+            self.error_json(400, "单位名称或姓名过长")
+            return
+        if not re.fullmatch(r"1[3-9]\d{9}", phone):
+            self.error_json(400, "请输入正确的 11 位手机号码")
+            return
+        if len(password) < 8 or not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
+            self.error_json(400, "登录密码至少 8 位，并同时包含字母和数字")
+            return
+
+        source_ip = self.client_ip()
+        now = datetime.now(timezone.utc)
+        last_reg = REGISTER_LAST_SUBMISSION.get(source_ip)
+        if last_reg and now - last_reg < timedelta(seconds=30):
+            self.error_json(429, "提交过于频繁，请稍后再试")
+            return
+
+        timestamp = now_iso()
+        with db() as conn:
+            existing = conn.execute(
+                "select id, status from users where username = ? or phone = ? limit 1",
+                (phone, phone),
+            ).fetchone()
+            if existing:
+                if existing["status"] == "pending":
+                    self.error_json(409, "该手机号已提交注册申请，正在等待管理员审核，请勿重复注册。")
+                    return
+                if existing["status"] == "active":
+                    self.error_json(409, "该手机号已注册并通过审核，请直接登录。")
+                    return
+                self.error_json(409, "该手机号已有注册记录，请联系管理员（15963107578）协助处理。")
+                return
+            conn.execute(
+                """
+                insert into users
+                (username, password_hash, role, display_name, company, phone, user_type, status, review_note, created_at, updated_at)
+                values (?, ?, 'member', ?, ?, ?, ?, 'pending', '', ?, ?)
+                """,
+                (phone, hash_password(password), display_name, company, phone, user_type, timestamp, timestamp),
+            )
+        REGISTER_LAST_SUBMISSION[source_ip] = now
+        self.write_json({
+            "ok": True,
+            "message": "注册申请已提交，管理员审核通过后即可使用手机号登录下载响应文件。",
+        })
 
     def handle_logout(self) -> None:
         token = self.get_session_token()
@@ -878,7 +1206,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
         body = json_bytes({"ok": True})
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Set-Cookie", "cms_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+        self.send_header("Set-Cookie", self.session_cookie_header("", 0))
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -890,8 +1218,9 @@ class CMSHandler(SimpleHTTPRequestHandler):
         payload = self.read_json()
         old_password = payload.get("old_password") or ""
         new_password = payload.get("new_password") or ""
-        if len(new_password) < 10 or not re.search(r"[A-Za-z]", new_password) or not re.search(r"\d", new_password):
-            self.error_json(400, "新密码至少 10 位，并同时包含字母和数字")
+        min_len = 10 if user["role"] in ADMIN_ROLES else 8
+        if len(new_password) < min_len or not re.search(r"[A-Za-z]", new_password) or not re.search(r"\d", new_password):
+            self.error_json(400, f"新密码至少 {min_len} 位，并同时包含字母和数字")
             return
         if old_password == new_password:
             self.error_json(400, "新密码不能与当前密码相同")
@@ -901,12 +1230,510 @@ class CMSHandler(SimpleHTTPRequestHandler):
             return
         current_token = self.get_session_token()
         with db() as conn:
-            conn.execute("update users set password_hash = ? where id = ?", (hash_password(new_password), user["id"]))
+            conn.execute(
+                "update users set password_hash = ?, updated_at = ? where id = ?",
+                (hash_password(new_password), now_iso(), user["id"]),
+            )
             conn.execute("delete from sessions where user_id = ? and token != ?", (user["id"], current_token))
         self.write_json({"ok": True})
 
+    def handle_public_materials(self, parsed) -> None:
+        qs = parse_qs(parsed.query)
+        article_id_raw = (qs.get("article_id", [""])[0] or "").strip()
+        category = (qs.get("category", [""])[0] or "").strip()
+        keyword = (qs.get("q", [""])[0] or "").strip()
+        user = self.current_user()
+
+        if not article_id_raw and not user:
+            self.error_json(401, "请先登录后查看拍卖资料")
+            return
+
+        where = ["m.status = 'published'"]
+        values: list[object] = []
+        if article_id_raw:
+            try:
+                where.append("m.article_id = ?")
+                values.append(int(article_id_raw))
+            except ValueError:
+                self.error_json(400, "无效文章 ID")
+                return
+        if category:
+            where.append("m.category = ?")
+            values.append(category)
+        if keyword:
+            like = f"%{keyword}%"
+            where.append("(m.title like ? or m.project_name like ? or m.original_name like ? or m.summary like ?)")
+            values.extend([like, like, like, like])
+
+        with db() as conn:
+            rows = conn.execute(
+                f"""
+                select m.*, a.title as article_title
+                from materials m
+                left join articles a on a.id = m.article_id
+                where {' and '.join(where)}
+                order by m.sort_order desc, datetime(m.updated_at) desc, m.id desc
+                """,
+                values,
+            ).fetchall()
+        self.write_json({
+            "ok": True,
+            "requires_login": user is None,
+            "materials": [material_row_to_dict(row) for row in rows],
+        })
+
+    def handle_download_material(self, material_id: int) -> None:
+        user = self.require_user()
+        if not user:
+            return
+        with db() as conn:
+            row = conn.execute("select * from materials where id = ?", (material_id,)).fetchone()
+            if not row:
+                self.error_json(404, "资料文件不存在")
+                return
+            if row["status"] != "published" and user["role"] not in ADMIN_ROLES:
+                self.error_json(404, "资料文件已下架")
+                return
+            file_path = (MATERIALS_DIR / row["stored_name"]).resolve()
+            if file_path.parent != MATERIALS_DIR.resolve() or not file_path.is_file():
+                self.error_json(404, "服务器文件缺失，请联系管理员")
+                return
+            data = file_path.read_bytes()
+            conn.execute(
+                """
+                insert into download_logs
+                (user_id, username, display_name, company, phone, material_id, material_title, original_name, source_ip, downloaded_at)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user["id"],
+                    user["username"],
+                    user["display_name"] or "",
+                    user["company"] or "",
+                    user["phone"] or "",
+                    row["id"],
+                    row["title"],
+                    row["original_name"],
+                    self.client_ip(),
+                    now_iso(),
+                ),
+            )
+
+        suffix = Path(row["original_name"]).suffix.lower() or ".bin"
+        ascii_fallback = f"material-{material_id}{suffix}"
+        encoded_name = quote(row["original_name"], safe="")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_name}')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def handle_admin_materials(self, parsed) -> None:
+        if not self.require_admin():
+            return
+        qs = parse_qs(parsed.query)
+        status = (qs.get("status", [""])[0] or "").strip()
+        category = (qs.get("category", [""])[0] or "").strip()
+        where: list[str] = []
+        values: list[object] = []
+        if status in MATERIAL_STATUSES:
+            where.append("m.status = ?")
+            values.append(status)
+        if category:
+            where.append("m.category = ?")
+            values.append(category)
+        clause = "where " + " and ".join(where) if where else ""
+        with db() as conn:
+            rows = conn.execute(
+                f"""
+                select m.*, a.title as article_title,
+                    (select count(*) from download_logs d where d.material_id = m.id) as download_count
+                from materials m
+                left join articles a on a.id = m.article_id
+                {clause}
+                order by m.sort_order desc, datetime(m.updated_at) desc, m.id desc
+                """,
+                values,
+            ).fetchall()
+        self.write_json({"ok": True, "materials": [material_row_to_dict(row, include_internal=True) for row in rows]})
+
+    def parse_multipart(self, max_bytes: int) -> tuple[dict[str, str], dict[str, tuple[str, bytes]]] | None:
+        content_type = self.headers.get("Content-Type", "")
+        if "multipart/form-data" not in content_type or "boundary=" not in content_type:
+            self.error_json(400, "请使用表单文件上传")
+            return None
+        boundary = content_type.split("boundary=", 1)[1].split(";", 1)[0].strip().strip('"').encode("utf-8")
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            self.error_json(400, "请求内容为空")
+            return None
+        if length > max_bytes + 512 * 1024:
+            self.error_json(413, f"文件大小不能超过 {max_bytes // (1024 * 1024)}MB")
+            return None
+        raw = self.rfile.read(length)
+        fields: dict[str, str] = {}
+        files: dict[str, tuple[str, bytes]] = {}
+        marker = b"--" + boundary
+        for part in raw.split(marker)[1:]:
+            if part.startswith(b"--"):
+                break
+            part = part.lstrip(b"\r\n")
+            header_bytes, sep, body = part.partition(b"\r\n\r\n")
+            if not sep:
+                continue
+            if body.endswith(b"\r\n"):
+                body = body[:-2]
+            header_text = header_bytes.decode("utf-8", errors="replace")
+            name_match = re.search(r'name="([^"]+)"', header_text)
+            if not name_match:
+                continue
+            field_name = name_match.group(1)
+            if "filename=" in header_text or "filename*=" in header_text:
+                filename = self.extract_filename(header_text)
+                if body:
+                    files[field_name] = (filename, body)
+            else:
+                fields[field_name] = body.decode("utf-8", errors="replace")
+        return fields, files
+
+    def handle_admin_save_material(self, material_id: int | None = None) -> None:
+        admin = self.require_admin()
+        if not admin:
+            return
+        parsed_form = self.parse_multipart(MAX_MATERIAL_BYTES)
+        if parsed_form is None:
+            return
+        fields, files = parsed_form
+
+        title = (fields.get("title") or "").strip()
+        project_name = (fields.get("project_name") or "").strip()
+        category = (fields.get("category") or "响应文件").strip()
+        summary = (fields.get("summary") or "").strip()
+        status = (fields.get("status") or "published").strip()
+        article_id_raw = (fields.get("article_id") or "").strip()
+        sort_order_raw = (fields.get("sort_order") or "0").strip()
+
+        if not title:
+            self.error_json(400, "请填写资料名称")
+            return
+        if category not in MATERIAL_CATEGORIES:
+            category = "其他材料"
+        if status not in MATERIAL_STATUSES:
+            status = "published"
+        article_id: int | None = None
+        if article_id_raw:
+            try:
+                article_id = int(article_id_raw)
+            except ValueError:
+                self.error_json(400, "关联公告 ID 无效")
+                return
+        try:
+            sort_order = int(sort_order_raw or "0")
+        except ValueError:
+            sort_order = 0
+
+        uploaded = files.get("file")
+        stored_name = ""
+        original_name = ""
+        file_size = 0
+        if uploaded:
+            original_name, body = uploaded
+            original_name = Path(original_name).name.strip() or "material.pdf"
+            if len(body) > MAX_MATERIAL_BYTES:
+                self.error_json(413, "文件大小不能超过 20MB")
+                return
+            suffix = Path(original_name).suffix.lower()
+            if suffix not in MATERIAL_SUFFIXES:
+                self.error_json(400, "仅支持 pdf、doc、docx、xls、xlsx、zip、rar 格式文件")
+                return
+            MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
+            stored_name = f"{datetime.now().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(6)}{suffix}"
+            (MATERIALS_DIR / stored_name).write_bytes(body)
+            file_size = len(body)
+        elif not material_id:
+            self.error_json(400, "请选择要上传的响应文件")
+            return
+
+        timestamp = now_iso()
+        old_stored_name = ""
+        with db() as conn:
+            if material_id:
+                existing = conn.execute("select * from materials where id = ?", (material_id,)).fetchone()
+                if not existing:
+                    if stored_name:
+                        (MATERIALS_DIR / stored_name).unlink(missing_ok=True)
+                    self.error_json(404, "资料记录不存在")
+                    return
+                if stored_name:
+                    old_stored_name = existing["stored_name"]
+                else:
+                    original_name = existing["original_name"]
+                    stored_name = existing["stored_name"]
+                    file_size = existing["file_size"]
+                conn.execute(
+                    """
+                    update materials set
+                    title = ?, project_name = ?, category = ?, article_id = ?, summary = ?,
+                    original_name = ?, stored_name = ?, file_size = ?, status = ?, sort_order = ?, updated_at = ?
+                    where id = ?
+                    """,
+                    (title, project_name, category, article_id, summary, original_name, stored_name, file_size, status, sort_order, timestamp, material_id),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    insert into materials
+                    (title, project_name, category, article_id, summary, original_name, stored_name, file_size, status, sort_order, uploaded_by, created_at, updated_at)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (title, project_name, category, article_id, summary, original_name, stored_name, file_size, status, sort_order, admin["username"], timestamp, timestamp),
+                )
+                material_id = cur.lastrowid
+            row = conn.execute(
+                """
+                select m.*, a.title as article_title,
+                    (select count(*) from download_logs d where d.material_id = m.id) as download_count
+                from materials m
+                left join articles a on a.id = m.article_id
+                where m.id = ?
+                """,
+                (material_id,),
+            ).fetchone()
+
+        if old_stored_name and old_stored_name != stored_name:
+            old_path = (MATERIALS_DIR / old_stored_name).resolve()
+            if old_path.parent == MATERIALS_DIR.resolve():
+                old_path.unlink(missing_ok=True)
+
+        self.write_json({"ok": True, "material": material_row_to_dict(row, include_internal=True)})
+
+    def handle_admin_update_material(self, material_id: int | None) -> None:
+        if not material_id:
+            self.error_json(400, "无效资料 ID")
+            return
+        if not self.require_admin():
+            return
+        payload = self.read_json()
+        with db() as conn:
+            existing = conn.execute("select * from materials where id = ?", (material_id,)).fetchone()
+            if not existing:
+                self.error_json(404, "资料记录不存在")
+                return
+            status = (payload.get("status") or existing["status"]).strip()
+            if status not in MATERIAL_STATUSES:
+                self.error_json(400, "资料状态不正确")
+                return
+            title = (payload.get("title") if "title" in payload else existing["title"]).strip()
+            if not title:
+                self.error_json(400, "资料名称不能为空")
+                return
+            project_name = (payload.get("project_name") if "project_name" in payload else existing["project_name"]).strip()
+            category = (payload.get("category") if "category" in payload else existing["category"]).strip()
+            if category not in MATERIAL_CATEGORIES:
+                category = existing["category"]
+            summary = (payload.get("summary") if "summary" in payload else existing["summary"]).strip()
+            article_id = existing["article_id"]
+            if "article_id" in payload:
+                raw_aid = payload.get("article_id")
+                article_id = int(raw_aid) if raw_aid not in ("", None) else None
+            conn.execute(
+                """
+                update materials set title = ?, project_name = ?, category = ?, article_id = ?, summary = ?, status = ?, updated_at = ?
+                where id = ?
+                """,
+                (title, project_name, category, article_id, summary, status, now_iso(), material_id),
+            )
+            row = conn.execute(
+                """
+                select m.*, a.title as article_title,
+                    (select count(*) from download_logs d where d.material_id = m.id) as download_count
+                from materials m left join articles a on a.id = m.article_id where m.id = ?
+                """,
+                (material_id,),
+            ).fetchone()
+        self.write_json({"ok": True, "material": material_row_to_dict(row, include_internal=True)})
+
+    def handle_admin_delete_material(self, material_id: int | None) -> None:
+        if not material_id:
+            self.error_json(400, "无效资料 ID")
+            return
+        if not self.require_admin():
+            return
+        stored_name = ""
+        with db() as conn:
+            row = conn.execute("select stored_name from materials where id = ?", (material_id,)).fetchone()
+            if row:
+                stored_name = row["stored_name"]
+            conn.execute("delete from materials where id = ?", (material_id,))
+        if stored_name:
+            path = (MATERIALS_DIR / stored_name).resolve()
+            if path.parent == MATERIALS_DIR.resolve():
+                path.unlink(missing_ok=True)
+        self.write_json({"ok": True})
+
+    def handle_admin_users(self, parsed) -> None:
+        if not self.require_admin():
+            return
+        qs = parse_qs(parsed.query)
+        status = (qs.get("status", [""])[0] or "").strip()
+        where = ["role != 'super_admin'"]
+        values: list[object] = []
+        if status in USER_STATUSES:
+            where.append("status = ?")
+            values.append(status)
+        with db() as conn:
+            rows = conn.execute(
+                f"""
+                select * from users
+                where {' and '.join(where)}
+                order by case status when 'pending' then 0 when 'active' then 1 when 'disabled' then 2 else 3 end,
+                         datetime(created_at) desc, id desc
+                """,
+                values,
+            ).fetchall()
+            counts_rows = conn.execute(
+                "select status, count(*) as cnt from users where role != 'super_admin' group by status"
+            ).fetchall()
+        counts = {row["status"]: row["cnt"] for row in counts_rows}
+        self.write_json({
+            "ok": True,
+            "users": [user_row_to_dict(row) for row in rows],
+            "counts": {
+                "pending": counts.get("pending", 0),
+                "active": counts.get("active", 0),
+                "rejected": counts.get("rejected", 0),
+                "disabled": counts.get("disabled", 0),
+            },
+        })
+
+    def handle_admin_create_user(self) -> None:
+        if not self.require_admin():
+            return
+        payload = self.read_json()
+        display_name = (payload.get("display_name") or "").strip()
+        company = (payload.get("company") or "").strip()
+        phone = re.sub(r"\s+", "", (payload.get("phone") or "").strip())
+        username = (payload.get("username") or phone).strip()
+        password = payload.get("password") or ""
+        user_type = (payload.get("user_type") or "internal").strip()
+        role = (payload.get("role") or "member").strip()
+        if role not in {"member", "editor"}:
+            role = "member"
+        if user_type not in USER_TYPES:
+            user_type = "internal"
+        if not display_name or not company or not username or not password:
+            self.error_json(400, "请填写姓名、单位、账号/手机号和初始密码")
+            return
+        if phone and not re.fullmatch(r"[0-9+\-]{6,20}", phone):
+            self.error_json(400, "手机号格式不正确")
+            return
+        if len(password) < 8 or not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
+            self.error_json(400, "初始密码至少 8 位，并同时包含字母和数字")
+            return
+
+        timestamp = now_iso()
+        with db() as conn:
+            existing = conn.execute(
+                "select id from users where username = ? or (phone != '' and phone = ?) limit 1",
+                (username, phone),
+            ).fetchone()
+            if existing:
+                self.error_json(409, "该账号或手机号已存在")
+                return
+            cur = conn.execute(
+                """
+                insert into users
+                (username, password_hash, role, display_name, company, phone, user_type, status, review_note, created_at, updated_at)
+                values (?, ?, ?, ?, ?, ?, ?, 'active', '', ?, ?)
+                """,
+                (username, hash_password(password), role, display_name, company, phone, user_type, timestamp, timestamp),
+            )
+            row = conn.execute("select * from users where id = ?", (cur.lastrowid,)).fetchone()
+        self.write_json({"ok": True, "user": user_row_to_dict(row)})
+
+    def handle_admin_update_user(self, user_id: int | None) -> None:
+        admin = self.require_admin()
+        if not admin:
+            return
+        if not user_id:
+            self.error_json(400, "无效用户 ID")
+            return
+        payload = self.read_json()
+        with db() as conn:
+            target = conn.execute("select * from users where id = ?", (user_id,)).fetchone()
+            if not target:
+                self.error_json(404, "用户不存在")
+                return
+            if target["role"] == "super_admin" or target["id"] == admin["id"]:
+                self.error_json(403, "不能在此修改超级管理员或当前登录账号")
+                return
+
+            new_status = (payload.get("status") or target["status"] or "active").strip()
+            if new_status not in USER_STATUSES:
+                self.error_json(400, "账号状态不正确")
+                return
+            review_note = (payload.get("review_note") if "review_note" in payload else (target["review_note"] or "")).strip()
+            user_type = (payload.get("user_type") or target["user_type"] or "external").strip()
+            if user_type not in USER_TYPES:
+                user_type = target["user_type"] or "external"
+
+            password_hash = target["password_hash"]
+            reset_password = (payload.get("new_password") or "").strip()
+            should_revoke_sessions = new_status != "active"
+            if reset_password:
+                if len(reset_password) < 8 or not re.search(r"[A-Za-z]", reset_password) or not re.search(r"\d", reset_password):
+                    self.error_json(400, "重置密码至少 8 位，并同时包含字母和数字")
+                    return
+                password_hash = hash_password(reset_password)
+                should_revoke_sessions = True
+
+            conn.execute(
+                """
+                update users set status = ?, review_note = ?, user_type = ?, password_hash = ?, updated_at = ?
+                where id = ?
+                """,
+                (new_status, review_note, user_type, password_hash, now_iso(), user_id),
+            )
+            if should_revoke_sessions:
+                conn.execute("delete from sessions where user_id = ?", (user_id,))
+            row = conn.execute("select * from users where id = ?", (user_id,)).fetchone()
+        self.write_json({"ok": True, "user": user_row_to_dict(row)})
+
+    def handle_admin_delete_user(self, user_id: int | None) -> None:
+        admin = self.require_admin()
+        if not admin:
+            return
+        if not user_id:
+            self.error_json(400, "无效用户 ID")
+            return
+        with db() as conn:
+            target = conn.execute("select * from users where id = ?", (user_id,)).fetchone()
+            if not target:
+                self.error_json(404, "用户不存在")
+                return
+            if target["role"] == "super_admin" or target["id"] == admin["id"]:
+                self.error_json(403, "不能删除超级管理员或当前登录账号")
+                return
+            conn.execute("delete from sessions where user_id = ?", (user_id,))
+            conn.execute("delete from users where id = ?", (user_id,))
+        self.write_json({"ok": True})
+
+    def handle_admin_download_logs(self, parsed) -> None:
+        if not self.require_admin():
+            return
+        qs = parse_qs(parsed.query)
+        limit = positive_int(qs.get("limit", ["100"])[0], 100, 300)
+        with db() as conn:
+            rows = conn.execute(
+                "select * from download_logs order by id desc limit ?",
+                (limit,),
+            ).fetchall()
+        self.write_json({"ok": True, "logs": [download_log_row_to_dict(row) for row in rows]})
+
     def handle_save_article(self, article_id: int | None = None) -> None:
-        if not self.require_user():
+        if not self.require_admin():
             return
         payload = self.read_json()
         data = self.clean_article_payload(payload)
@@ -961,7 +1788,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
         return {"values": (title, category, published_at, summary, body, external_url, cover_image, status, sort_order, tag)}
 
     def handle_upload(self) -> None:
-        if not self.require_user():
+        if not self.require_admin():
             return
         content_type = self.headers.get("Content-Type", "")
         if "multipart/form-data" not in content_type or "boundary=" not in content_type:
@@ -997,6 +1824,12 @@ class CMSHandler(SimpleHTTPRequestHandler):
         self.error_json(400, "未找到上传文件")
 
     def extract_filename(self, header: str) -> str:
+        utf8_match = re.search(r"filename\*\s*=\s*UTF-8''([^\r\n;]+)", header, re.IGNORECASE)
+        if utf8_match:
+            decoded = unquote(utf8_match.group(1).strip().strip('"'))
+            if decoded:
+                return decoded
+
         match = re.search(r'filename="([^"]+)"', header)
         if match:
             return match.group(1) or "upload.jpg"
