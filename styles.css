@@ -2280,6 +2280,29 @@ textarea:focus {
     align-items: start;
 }
 
+.auth-center {
+    display: flex;
+    justify-content: center;
+}
+
+.auth-center .auth-card {
+    width: min(500px, 100%);
+}
+
+.auth-foot-contact {
+    margin: 22px 0 0;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 13px;
+    text-align: center;
+}
+
+.auth-foot-contact a {
+    color: var(--navy);
+    font-weight: 700;
+}
+
 .auth-kicker {
     display: inline-block;
     margin-bottom: 10px;

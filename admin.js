@@ -373,12 +373,7 @@ async function checkLogin() {
     const data = await request("/api/admin/me");
     if (data.user) {
         if (!data.user.is_admin) {
-            adminView.classList.add("hidden");
-            loginView.classList.remove("hidden");
-            showMessage(document.querySelector("#loginMessage"), "当前登录的是拍卖人员账号，正在前往资料下载中心...", false);
-            window.setTimeout(() => {
-                window.location.href = "/materials";
-            }, 900);
+            window.location.href = "/materials";
             return;
         }
         loginView.classList.add("hidden");
@@ -387,8 +382,7 @@ async function checkLogin() {
         switchView("dashboard");
         loadMembers().catch(() => {});
     } else {
-        adminView.classList.add("hidden");
-        loginView.classList.remove("hidden");
+        window.location.href = `/login?next=${encodeURIComponent("/admin")}`;
     }
 }
 
@@ -605,8 +599,8 @@ document.querySelector("#loginForm").addEventListener("submit", async (event) =>
 });
 
 document.querySelector("#logoutBtn").addEventListener("click", async () => {
-    await request("/api/admin/logout", { method: "POST", body: "{}" });
-    await checkLogin();
+    await request("/api/admin/logout", { method: "POST", body: "{}" }).catch(() => {});
+    window.location.href = "/";
 });
 
 document.querySelectorAll(".admin-nav button").forEach((button) => {

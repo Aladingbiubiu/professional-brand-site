@@ -176,7 +176,7 @@ pwdForm.addEventListener("submit", async (event) => {
 
 document.querySelector("#portalLogoutBtn").addEventListener("click", async () => {
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin", body: "{}" }).catch(() => {});
-    window.location.href = "/login";
+    window.location.href = "/";
 });
 
 initPortal().catch(() => {

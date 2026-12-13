@@ -7,7 +7,7 @@
     <meta name="description" content="山东众信统一登录入口，供拍卖业务人员与竞买人下载响应文件，以及后台管理人员登录维护官网内容。">
     <meta name="robots" content="noindex,nofollow">
     <link rel="icon" href="assets/logo-original.png?v=20261123" type="image/png">
-    <link rel="stylesheet" href="styles.css?v=20261213-auth">
+    <link rel="stylesheet" href="styles.css?v=20261213-auth2">
 </head>
 <body>
     <header class="site-header">
@@ -28,7 +28,7 @@
                 <a href="insights.html">案例与动态</a>
                 <a href="monitor.html">招标监控</a>
                 <a href="contact.html">联系我们</a>
-                <a class="nav-auth-link active" href="login.html" data-auth-nav>用户登录</a>
+                <a class="nav-auth-link active" href="/login" data-auth-nav>用户登录</a>
             </nav>
         </div>
     </header>
@@ -38,31 +38,11 @@
             <div class="container">
                 <span>Account Portal</span>
                 <h1>用户登录与注册</h1>
-                <p>拍卖业务人员及竞买响应方登录下载响应文件等材料，后台管理人员由此进入内容管理后台。</p>
             </div>
         </section>
 
         <section class="section auth-section">
-            <div class="container auth-grid">
-                <aside class="auth-guide">
-                    <span class="auth-kicker">使用说明</span>
-                    <h2>统一入口 · 按角色自动分流</h2>
-                    <div class="auth-guide-list">
-                        <article>
-                            <strong>1. 拍卖人员 / 竞买响应方</strong>
-                            <p>首次使用请切换到“拍卖人员注册”，如实填写单位名称、姓名与手机号提交申请；管理员审核通过后，即可使用手机号登录进入资料中心下载全部已上架响应文件。</p>
-                        </article>
-                        <article>
-                            <strong>2. 后台管理人员</strong>
-                            <p>使用管理员账号直接登录，系统将自动进入内容与资料管理后台，可维护官网文章、上传响应文件、审核人员注册并查看下载记录。</p>
-                        </article>
-                        <article>
-                            <strong>3. 审核加急与咨询</strong>
-                            <p>如需加急审核或重置密码，请联系项目对接电话：<a href="tel:15963107578">15963107578</a>。</p>
-                        </article>
-                    </div>
-                </aside>
-
+            <div class="container auth-center">
                 <div class="auth-card">
                     <div id="alreadyLoggedBox" class="auth-signed-in hidden">
                         <h3>当前已登录</h3>
@@ -76,13 +56,13 @@
                     <div id="authFormsWrap">
                         <div class="auth-tabs" role="tablist" aria-label="登录与注册切换">
                             <button class="active" type="button" role="tab" aria-selected="true" data-auth-tab="login">账号登录</button>
-                            <button type="button" role="tab" aria-selected="false" data-auth-tab="register">拍卖人员注册</button>
+                            <button type="button" role="tab" aria-selected="false" data-auth-tab="register">用户注册</button>
                         </div>
 
                         <form id="portalLoginForm" class="auth-form" data-auth-panel="login">
                             <label>
                                 账号 / 手机号
-                                <input name="username" type="text" required autocomplete="username" placeholder="拍卖人员填手机号，管理员填账号">
+                                <input name="username" type="text" required autocomplete="username" placeholder="请输入账号或手机号">
                             </label>
                             <label>
                                 登录密码
@@ -112,7 +92,7 @@
                                 人员类型
                                 <select name="user_type">
                                     <option value="external">外部竞买 / 响应方</option>
-                                    <option value="internal">内部 / 合作拍卖人员</option>
+                                    <option value="internal">内部 / 合作人员</option>
                                 </select>
                             </label>
                             <div class="auth-form-row">
@@ -125,11 +105,12 @@
                                     <input name="confirm_password" type="password" required minlength="8" autocomplete="new-password" placeholder="再次输入密码">
                                 </label>
                             </div>
-                            <p class="auth-hint">提交注册后需管理员审核通过方可登录下载材料，请保持手机号准确以便核验。</p>
+                            <p class="auth-hint">注册申请经审核通过后即可使用手机号登录。</p>
                             <button class="btn primary auth-submit" type="submit">提交注册申请</button>
                             <p id="portalRegisterMsg" class="form-message"></p>
                         </form>
                     </div>
+                    <p class="auth-foot-contact">审核加急或密码重置咨询：<a href="tel:15963107578">15963107578</a></p>
                 </div>
             </div>
         </section>
