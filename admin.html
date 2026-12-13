@@ -336,6 +336,65 @@
             font-weight: 700;
         }
 
+        .picker-box {
+            border: 1px solid var(--line);
+            background: #fafcff;
+            padding: 12px;
+        }
+
+        .picker-search {
+            margin-bottom: 10px;
+            padding: 8px 10px !important;
+            background: #fff;
+        }
+
+        .picker-list {
+            max-height: 190px;
+            overflow-y: auto;
+            display: grid;
+            gap: 6px;
+        }
+
+        .picker-item {
+            display: flex !important;
+            align-items: flex-start;
+            gap: 8px;
+            font-weight: 400 !important;
+            font-size: 13px !important;
+            color: var(--ink) !important;
+            cursor: pointer;
+            padding: 4px 6px;
+            background: #fff;
+            border: 1px solid #edf1f8;
+        }
+
+        .picker-item input[type="checkbox"] {
+            width: auto !important;
+            margin-top: 3px;
+            flex: 0 0 auto;
+        }
+
+        .checkbox-row {
+            display: flex !important;
+            align-items: center;
+            gap: 8px;
+            padding: 10px 12px;
+            background: #f4f8ff;
+            border: 1px solid #d7e3f7;
+            cursor: pointer;
+        }
+
+        .checkbox-row input[type="checkbox"] {
+            width: auto !important;
+            margin: 0;
+        }
+
+        .picker-actions {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 8px;
+        }
+
         .inquiry-message {
             min-width: 220px;
             max-width: 420px;
@@ -428,6 +487,7 @@
                 <button type="button" data-view="articles">内容管理</button>
                 <button type="button" data-view="inquiries">客户需求</button>
                 <button type="button" data-view="materials">响应文件管理</button>
+                <button type="button" data-view="submissions">报名材料管理<span id="pendingSubmissionsBadge" class="nav-badge hidden">0</span></button>
                 <button type="button" data-view="members">人员审核与日志<span id="pendingUsersBadge" class="nav-badge hidden">0</span></button>
                 <button type="button" data-view="editor">新建内容</button>
                 <button type="button" data-view="settings">账号设置</button>
@@ -602,6 +662,16 @@
                         <img alt="封面图预览">
                         <code></code>
                     </div>
+                    <div class="full">
+                        <strong style="display:block;margin-bottom:8px;color:var(--navy);font-size:14px;">关联已有响应文件 / 模板（可选，多选）</strong>
+                        <div class="picker-box">
+                            <input id="articleMaterialsSearch" class="picker-search" type="search" placeholder="搜索已有资料名称或文件名...">
+                            <div id="articleMaterialsPicker" class="picker-list">
+                                <span class="field-note">正在加载资料库...</span>
+                            </div>
+                        </div>
+                        <span class="field-note">标记为“通用模板”的文件会自动出现在所有拍卖公告中，无需重复勾选；此处可为本公告额外勾选项目专属文件。</span>
+                    </div>
                     <div class="admin-actions full">
                         <button class="admin-btn" type="submit">保存</button>
                         <button id="previewBtn" class="admin-btn light" type="button">预览</button>
@@ -613,14 +683,15 @@
 
             <section id="materialsPanel" class="hidden">
                 <div class="admin-card">
-                    <h3 id="materialFormTitle">上传响应文件 / 项目材料</h3>
-                    <p class="field-note">支持 PDF、Word、Excel、ZIP、RAR，单文件最大 20MB；文件保存在私密目录，仅审核通过并登录的拍卖人员及管理员可下载。</p>
+                    <h3 id="materialFormTitle">上传响应文件 / 模板（支持批量多文件）</h3>
+                    <p class="field-note">支持 PDF、Word、Excel、ZIP、RAR，单次总计最大 20MB。批量上传多个模板时，“资料名称”可留空（自动以各自文件名命名）。</p>
                     <form id="materialForm" class="admin-form admin-section-gap">
                         <input name="id" type="hidden">
-                        <label>资料名称<input name="title" type="text" required placeholder="例如：XX项目竞买响应文件模板"></label>
-                        <label>所属项目名称<input name="project_name" type="text" placeholder="例如：2026年三季度涉诉资产处置项目"></label>
+                        <label>资料名称（批量多文件时可留空）<input name="title" type="text" placeholder="留空则自动使用每个文件的文件名"></label>
+                        <label>所属项目名称<input name="project_name" type="text" placeholder="通用模板可留空，专属文件填项目名"></label>
                         <label>资料分类
                             <select name="category">
+                                <option value="通用模板">通用模板</option>
                                 <option value="响应文件">响应文件</option>
                                 <option value="竞买须知">竞买须知</option>
                                 <option value="标的清单">标的清单</option>
@@ -634,17 +705,27 @@
                                 <option value="archived">下架（暂停下载）</option>
                             </select>
                         </label>
-                        <label>关联拍卖公告（可选）
-                            <select id="materialArticleSelect" name="article_id">
-                                <option value="">不关联具体公告</option>
-                            </select>
-                        </label>
                         <label>排序值<input name="sort_order" type="number" value="0"></label>
-                        <label class="full">上传文件（编辑时如不替换文件可留空）
-                            <input id="materialFileInput" name="file" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.zip,.rar">
+                        <label class="checkbox-row">
+                            <input id="materialIsCommon" name="is_common" type="checkbox">
+                            <span>设为全部拍卖公告通用模板（竞买人登记表、附件一~五、承诺书等推荐勾选）</span>
+                        </label>
+                        <div class="full">
+                            <strong style="display:block;margin-bottom:8px;color:var(--navy);font-size:14px;">关联拍卖 / 招商公告（可多选，勾选“通用模板”时所有拍卖公告已自动包含）</strong>
+                            <div class="picker-box">
+                                <div class="picker-actions">
+                                    <input id="materialArticlesSearch" class="picker-search" style="margin-bottom:0;flex:1;" type="search" placeholder="搜索公告标题...">
+                                    <button id="selectAllArticlesBtn" class="admin-btn light sm" type="button">全选拍卖公告</button>
+                                    <button id="clearAllArticlesBtn" class="admin-btn light sm" type="button">清空勾选</button>
+                                </div>
+                                <div id="materialArticlesPicker" class="picker-list"></div>
+                            </div>
+                        </div>
+                        <label class="full">上传文件（新增时可一次多选多个文件；编辑时留空则保留原文件）
+                            <input id="materialFileInput" name="files" type="file" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.zip,.rar">
                             <span id="materialCurrentFile" class="field-note"></span>
                         </label>
-                        <label class="full">说明 / 备注<textarea name="summary" rows="2" placeholder="可填写文件版本、提交截止时间或注意事项"></textarea></label>
+                        <label class="full">说明 / 备注<textarea name="summary" rows="2" placeholder="可填写文件版本或使用说明"></textarea></label>
                         <div class="admin-actions full">
                             <button class="admin-btn" type="submit">保存并上传</button>
                             <button id="resetMaterialFormBtn" class="admin-btn light" type="button">清空表单</button>
@@ -664,11 +745,36 @@
                     </div>
                     <table class="article-table">
                         <thead>
-                            <tr><th>资料与项目</th><th>分类</th><th>文件信息</th><th>关联公告</th><th>状态 / 下载</th><th>操作</th></tr>
+                            <tr><th>资料与项目</th><th>分类</th><th>文件信息</th><th>关联公告 / 通用</th><th>状态 / 下载</th><th>操作</th></tr>
                         </thead>
                         <tbody id="materialRows"></tbody>
                     </table>
                 </div>
+            </section>
+
+            <section id="submissionsPanel" class="hidden">
+                <div id="submissionSummary" class="member-summary"></div>
+                <div class="filter-row">
+                    <select id="submissionArticleFilter" style="min-width:240px;">
+                        <option value="">全部公告 / 项目</option>
+                    </select>
+                    <select id="submissionStatusFilter">
+                        <option value="">全部审阅状态</option>
+                        <option value="submitted">待审阅</option>
+                        <option value="approved">已合格</option>
+                        <option value="rejected">需补充</option>
+                    </select>
+                    <input id="submissionSearch" type="search" style="min-width:200px;padding:10px 12px;border:1px solid var(--line);" placeholder="搜索单位/姓名/项目/文件名...">
+                    <a id="exportSubmissionsBtn" class="admin-btn" href="/api/admin/submissions/export.zip">打包下载筛选结果 (ZIP)</a>
+                    <button id="refreshSubmissionsBtn" class="admin-btn light" type="button">刷新</button>
+                </div>
+                <table class="article-table">
+                    <thead>
+                        <tr><th>提交人 / 单位</th><th>对应公告 / 项目</th><th>报名盖章文件</th><th>备注与审阅</th><th>状态</th><th>提交时间</th><th>操作</th></tr>
+                    </thead>
+                    <tbody id="submissionRows"></tbody>
+                </table>
+                <p id="submissionMessage" class="admin-message"></p>
             </section>
 
             <section id="membersPanel" class="hidden">
@@ -753,6 +859,6 @@
         </main>
     </section>
 
-    <script src="admin.js?v=20261213-auth2"></script>
+    <script src="admin.js?v=20261213-auth3"></script>
 </body>
 </html>

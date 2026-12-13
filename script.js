@@ -727,7 +727,7 @@ async function hydrateArticleDetail() {
             ? sanitizeRichHtml(content)
             : content.split(/\n+/).filter(Boolean).map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join("");
 
-        hydrateArticleMaterials(id).catch(() => {});
+        hydrateArticleMaterials(id, article).catch(() => {});
     } catch (loadError) {
         error.textContent = loadError.message;
     }
@@ -744,7 +744,49 @@ function formatMaterialBytes(bytes) {
     return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-async function hydrateArticleMaterials(articleId) {
+const submissionStatusLabels = {
+    submitted: "已提交·待审阅",
+    approved: "审核合格",
+    rejected: "需补充修改",
+};
+
+async function loadArticleMySubmissions(articleId, listEl) {
+    if (!listEl) {
+        return;
+    }
+    const res = await fetch(`/api/submissions?article_id=${encodeURIComponent(articleId)}`, {
+        credentials: "same-origin",
+    });
+    if (!res.ok) {
+        return;
+    }
+    const data = await res.json();
+    const subs = data.submissions || [];
+    if (!subs.length) {
+        listEl.innerHTML = "";
+        return;
+    }
+    listEl.innerHTML = `
+        <div class="my-sub-list">
+            <strong>我已提交的本公告报名材料：</strong>
+            ${subs.map((item) => `
+                <div class="my-sub-row">
+                    <div>
+                        <span>${escapeHtml(item.original_name)}（${formatMaterialBytes(item.file_size)}）</span>
+                        <em class="sub-pill ${escapeHtml(item.status)}">${submissionStatusLabels[item.status] || item.status}</em>
+                        ${item.review_note ? `<small>反馈：${escapeHtml(item.review_note)}</small>` : ""}
+                    </div>
+                    <div class="my-sub-actions">
+                        <a href="/api/submissions/${item.id}/download">查看</a>
+                        ${item.status !== "approved" ? `<button type="button" data-del-sub="${item.id}">撤回</button>` : ""}
+                    </div>
+                </div>
+            `).join("")}
+        </div>
+    `;
+}
+
+async function hydrateArticleMaterials(articleId, article) {
     const container = document.querySelector("#articleMaterials");
     if (!container) {
         return;
@@ -757,31 +799,121 @@ async function hydrateArticleMaterials(articleId) {
     }
     const data = await response.json();
     const items = data.materials || [];
-    if (!items.length) {
+    const isAuction = article && article.category === "auction";
+    if (!items.length && !isAuction) {
         return;
     }
 
     const nextUrl = encodeURIComponent(`article.html?id=${articleId}`);
-    container.innerHTML = `
-        <div class="article-materials-head">
-            <h3>相关响应文件与材料下载</h3>
-            <span>${data.requires_login ? "需登录经审核的拍卖人员账号下载" : "当前账号已获下载权限"}</span>
-        </div>
-        <div class="article-materials-list">
-            ${items.map((item) => `
-                <div class="article-material-item">
-                    <div>
-                        <strong>${escapeHtml(item.title)}</strong>
-                        <p>${escapeHtml(item.original_name)} · ${formatMaterialBytes(item.file_size)}${item.summary ? ` · ${escapeHtml(item.summary)}` : ""}</p>
-                    </div>
-                    ${data.requires_login
-                        ? `<a class="btn primary" href="/login?next=${nextUrl}">登录后下载</a>`
-                        : `<a class="btn primary" href="/api/materials/${item.id}/download">下载材料</a>`}
+    if (data.requires_login) {
+        container.innerHTML = `
+            <div class="article-materials-bar">
+                <h3>相关响应文件与材料下载</h3>
+                <div class="article-materials-actions">
+                    <a class="btn primary" href="/login?next=${nextUrl}">登录后下载 / 上传报名材料</a>
                 </div>
-            `).join("")}
+            </div>
+        `;
+        container.classList.remove("hidden");
+        return;
+    }
+
+    container.innerHTML = `
+        <div class="article-materials-bar">
+            <h3>相关响应文件与材料下载</h3>
+            <div class="article-materials-actions">
+                ${items.length ? `<a class="btn primary" href="/api/articles/${encodeURIComponent(articleId)}/materials.zip">一键打包下载 (ZIP)</a>` : ""}
+                <button id="toggleArticleUploadBtn" class="btn outline" type="button">上传盖章报名材料</button>
+            </div>
         </div>
+        <div id="articleUploadBox" class="article-upload-box hidden">
+            <form id="articleSubmissionForm" class="article-upload-form">
+                <label>
+                    选择已填写盖章的报名材料（可多选，支持 PDF / Word / Excel / 图片 / ZIP，单次总计不超过 20MB）
+                    <input name="files" type="file" multiple required accept=".pdf,.doc,.docx,.xls,.xlsx,.zip,.rar,.jpg,.jpeg,.png">
+                </label>
+                <label>
+                    备注说明（可选）
+                    <input name="note" type="text" maxlength="200" placeholder="可填写联系人或补充说明">
+                </label>
+                <div class="article-materials-actions">
+                    <button class="btn primary" type="submit">提交上传</button>
+                    <button id="cancelArticleUploadBtn" class="btn outline" type="button">收起</button>
+                </div>
+                <p id="articleUploadMsg" class="form-message"></p>
+            </form>
+        </div>
+        <div id="articleMySubmissions"></div>
     `;
     container.classList.remove("hidden");
+
+    const uploadBox = container.querySelector("#articleUploadBox");
+    const subListEl = container.querySelector("#articleMySubmissions");
+    const uploadMsg = container.querySelector("#articleUploadMsg");
+
+    container.querySelector("#toggleArticleUploadBtn").addEventListener("click", () => {
+        uploadBox.classList.toggle("hidden");
+        uploadMsg.textContent = "";
+    });
+    container.querySelector("#cancelArticleUploadBtn").addEventListener("click", () => {
+        uploadBox.classList.add("hidden");
+    });
+
+    container.querySelector("#articleSubmissionForm").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const fileInput = form.elements.files;
+        const files = Array.from(fileInput.files || []);
+        if (!files.length) {
+            uploadMsg.textContent = "请先选择要上传的文件。";
+            uploadMsg.classList.add("error");
+            return;
+        }
+        const totalSize = files.reduce((sum, f) => sum + f.size, 0);
+        if (totalSize > 20 * 1024 * 1024) {
+            uploadMsg.textContent = "单次上传文件总大小不能超过 20MB，请分批上传。";
+            uploadMsg.classList.add("error");
+            return;
+        }
+        const fd = new FormData();
+        fd.append("article_id", String(articleId));
+        fd.append("project_name", article?.title || "");
+        fd.append("note", form.elements.note.value.trim());
+        files.forEach((f) => fd.append("files", f, f.name));
+
+        const submitBtn = form.querySelector('button[type="submit"]');
+        submitBtn.disabled = true;
+        uploadMsg.textContent = "正在上传报名材料，请稍候...";
+        uploadMsg.classList.remove("error");
+        try {
+            const res = await fetch("/api/submissions", { method: "POST", credentials: "same-origin", body: fd });
+            const resData = await res.json();
+            if (!res.ok || resData.ok === false) {
+                throw new Error(resData.message || "上传失败");
+            }
+            form.reset();
+            uploadMsg.textContent = resData.message || "报名材料上传成功。";
+            await loadArticleMySubmissions(articleId, subListEl);
+        } catch (err) {
+            uploadMsg.textContent = err.message;
+            uploadMsg.classList.add("error");
+        } finally {
+            submitBtn.disabled = false;
+        }
+    });
+
+    subListEl.addEventListener("click", async (event) => {
+        const subId = event.target.dataset.delSub;
+        if (!subId || !confirm("确定撤回并删除这份已提交的材料吗？")) {
+            return;
+        }
+        const res = await fetch(`/api/submissions/${subId}`, { method: "DELETE", credentials: "same-origin" });
+        if (res.ok) {
+            await loadArticleMySubmissions(articleId, subListEl);
+        }
+    });
+
+    loadArticleMySubmissions(articleId, subListEl).catch(() => {});
 }
 
 async function refreshAuthNav() {

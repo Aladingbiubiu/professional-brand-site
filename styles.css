@@ -2598,57 +2598,192 @@ textarea:focus {
 
 .article-materials {
     margin: 36px 0 28px;
-    padding: 24px 26px;
+    padding: 22px 26px;
     background: #f6f8fc;
     border: 1px solid var(--line);
     border-left: 4px solid var(--gold);
 }
 
-.article-materials-head {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 10px;
-    align-items: baseline;
-    margin-bottom: 16px;
-}
-
-.article-materials-head h3 {
-    margin: 0;
-    color: var(--navy);
-    font-size: 18px;
-}
-
-.article-materials-head span {
-    color: var(--muted);
-    font-size: 13px;
-}
-
-.article-materials-list {
-    display: grid;
-    gap: 12px;
-}
-
-.article-material-item {
+.article-materials-bar {
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
     gap: 14px;
-    padding: 14px 16px;
+}
+
+.article-materials-bar h3 {
+    margin: 0;
+    color: var(--navy);
+    font-size: 18px;
+}
+
+.article-materials-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.article-upload-box {
+    margin-top: 18px;
+    padding: 18px 20px;
     background: #fff;
     border: 1px solid var(--line);
 }
 
-.article-material-item strong {
-    display: block;
+.article-upload-form {
+    display: grid;
+    gap: 14px;
+}
+
+.article-upload-form label {
+    color: var(--navy);
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.my-sub-list {
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+    display: grid;
+    gap: 8px;
+    font-size: 14px;
+}
+
+.my-sub-list > strong {
     color: var(--navy);
 }
 
-.article-material-item p {
-    margin: 4px 0 0;
-    color: var(--muted);
+.my-sub-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    background: #fff;
+    border: 1px solid var(--line);
+}
+
+.my-sub-row small {
+    display: block;
+    margin-top: 4px;
+    color: #9f2f2f;
+}
+
+.my-sub-actions {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+}
+
+.my-sub-actions a,
+.my-sub-actions button {
+    color: var(--navy);
+    background: transparent;
+    border: 0;
+    padding: 0;
+    font: inherit;
     font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    text-decoration: underline;
+}
+
+.sub-pill {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 2px 8px;
+    font-style: normal;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.sub-pill.submitted {
+    color: #8a5600;
+    background: #fff4d6;
+}
+
+.sub-pill.approved {
+    color: #166534;
+    background: #e6f6ec;
+}
+
+.sub-pill.rejected {
+    color: #9f2f2f;
+    background: #fdecec;
+}
+
+.material-common-tag {
+    padding: 2px 8px;
+    color: #166534;
+    background: #e6f6ec;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.portal-tabs {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 20px;
+    border-bottom: 1px solid var(--line);
+}
+
+.portal-tabs button {
+    padding: 12px 22px;
+    border: 1px solid transparent;
+    border-bottom: 0;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.portal-tabs button.active {
+    color: var(--navy);
+    background: #fff;
+    border-color: var(--line);
+    border-top: 3px solid var(--gold);
+    margin-bottom: -1px;
+}
+
+.portal-upload-card {
+    padding: 26px 28px;
+    background: #fff;
+    border: 1px solid var(--line);
+}
+
+.portal-upload-card h3 {
+    margin: 0 0 8px;
+    color: var(--navy);
+}
+
+.portal-sub-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 16px;
+}
+
+.portal-sub-form {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin-top: 16px;
+}
+
+.portal-sub-form label {
+    color: var(--navy);
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.portal-sub-form .full {
+    grid-column: 1 / -1;
 }
 
 @media (max-width: 980px) {
@@ -2659,6 +2794,7 @@ textarea:focus {
 
     .auth-grid,
     .portal-pwd-form,
+    .portal-sub-form,
     .portal-toolbar {
         grid-template-columns: 1fr;
     }

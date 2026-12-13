@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import secrets
 import shutil
 import smtplib
 import sqlite3
+import zipfile
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from html import escape as html_escape
@@ -23,6 +25,7 @@ ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 UPLOAD_DIR = ROOT / "uploads"
 MATERIALS_DIR = DATA_DIR / "materials"
+SUBMISSIONS_DIR = DATA_DIR / "submissions"
 DB_PATH = DATA_DIR / "content.db"
 SITE_URL = os.environ.get("SITE_URL", "https://zhongxinpm.cn").rstrip("/")
 SESSION_SECONDS = 60 * 60 * 8
@@ -43,9 +46,11 @@ ADMIN_ROLES = {"super_admin", "admin", "editor"}
 USER_ROLES = {"super_admin", "admin", "editor", "member"}
 USER_TYPES = {"external", "internal"}
 USER_STATUSES = {"pending", "active", "rejected", "disabled"}
-MATERIAL_CATEGORIES = {"响应文件", "竞买须知", "标的清单", "补充材料", "其他材料"}
+MATERIAL_CATEGORIES = {"通用模板", "响应文件", "竞买须知", "标的清单", "补充材料", "其他材料"}
 MATERIAL_STATUSES = {"published", "archived"}
 MATERIAL_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".rar"}
+SUBMISSION_STATUSES = {"submitted", "approved", "rejected"}
+SUBMISSION_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".rar", ".jpg", ".jpeg", ".png"}
 INQUIRY_LAST_SUBMISSION: dict[str, datetime] = {}
 REGISTER_LAST_SUBMISSION: dict[str, datetime] = {}
 LOGIN_FAILURES: dict[str, list[datetime]] = {}
@@ -318,15 +323,103 @@ def user_row_to_dict(row: sqlite3.Row) -> dict:
     }
 
 
-def material_row_to_dict(row: sqlite3.Row, include_internal: bool = False) -> dict:
+def parse_id_list(raw: object) -> list[int]:
+    if raw is None:
+        return []
+    items: list[object] = raw if isinstance(raw, list) else re.split(r"[\s,]+", str(raw).strip())
+    result: list[int] = []
+    seen: set[int] = set()
+    for token in items:
+        s = str(token).strip()
+        if not s:
+            continue
+        try:
+            val = int(s)
+        except ValueError:
+            continue
+        if val > 0 and val not in seen:
+            seen.add(val)
+            result.append(val)
+    return result
+
+
+def safe_zip_entry_name(name: str, used: set[str], folder: str = "") -> str:
+    clean_name = re.sub(r'[\\/:*?"<>|\r\n]+', "_", Path(name).name.strip()) or "file.bin"
+    clean_folder = re.sub(r'[\\/:*?"<>|\r\n]+', "_", folder.strip()) if folder else ""
+    base = Path(clean_name).stem
+    ext = Path(clean_name).suffix
+    candidate = f"{clean_folder}/{clean_name}" if clean_folder else clean_name
+    counter = 2
+    while candidate.lower() in used:
+        alt = f"{base}_{counter}{ext}"
+        candidate = f"{clean_folder}/{alt}" if clean_folder else alt
+        counter += 1
+    used.add(candidate.lower())
+    return candidate
+
+
+def material_links_map(conn: sqlite3.Connection, material_ids: list[int]) -> dict[int, list[dict]]:
+    if not material_ids:
+        return {}
+    placeholders = ", ".join("?" for _ in material_ids)
+    rows = conn.execute(
+        f"""
+        select am.material_id, a.id as article_id, a.title as article_title, a.published_at
+        from article_materials am
+        join articles a on a.id = am.article_id
+        where am.material_id in ({placeholders})
+        order by date(a.published_at) desc, a.id desc
+        """,
+        material_ids,
+    ).fetchall()
+    mapping: dict[int, list[dict]] = {}
+    for r in rows:
+        mapping.setdefault(r["material_id"], []).append({
+            "id": r["article_id"],
+            "title": r["article_title"],
+            "published_at": r["published_at"],
+        })
+    return mapping
+
+
+def article_material_ids_map(conn: sqlite3.Connection, article_ids: list[int]) -> dict[int, list[int]]:
+    if not article_ids:
+        return {}
+    placeholders = ", ".join("?" for _ in article_ids)
+    rows = conn.execute(
+        f"select article_id, material_id from article_materials where article_id in ({placeholders})",
+        article_ids,
+    ).fetchall()
+    mapping: dict[int, list[int]] = {}
+    for r in rows:
+        mapping.setdefault(r["article_id"], []).append(r["material_id"])
+    return mapping
+
+
+def material_row_to_dict(
+    row: sqlite3.Row,
+    include_internal: bool = False,
+    linked_articles: list[dict] | None = None,
+) -> dict:
     keys = row.keys()
+    articles_list = linked_articles if linked_articles is not None else []
+    first_article = articles_list[0] if articles_list else None
+    article_id = first_article["id"] if first_article else row["article_id"]
+    article_title = (
+        first_article["title"]
+        if first_article
+        else (row["article_title"] if "article_title" in keys and row["article_title"] else "")
+    )
     item = {
         "id": row["id"],
         "title": row["title"],
         "project_name": row["project_name"] or "",
         "category": row["category"] or "响应文件",
-        "article_id": row["article_id"],
-        "article_title": row["article_title"] if "article_title" in keys and row["article_title"] else "",
+        "is_common": bool(row["is_common"]) if "is_common" in keys else False,
+        "article_id": article_id,
+        "article_title": article_title,
+        "article_ids": [a["id"] for a in articles_list],
+        "linked_articles": articles_list,
         "summary": row["summary"] or "",
         "original_name": row["original_name"],
         "file_size": row["file_size"] or 0,
@@ -339,6 +432,29 @@ def material_row_to_dict(row: sqlite3.Row, include_internal: bool = False) -> di
         item["uploaded_by"] = row["uploaded_by"] or ""
         item["download_count"] = row["download_count"] if "download_count" in keys else 0
     return item
+
+
+def submission_row_to_dict(row: sqlite3.Row) -> dict:
+    keys = row.keys()
+    return {
+        "id": row["id"],
+        "user_id": row["user_id"],
+        "username": row["username"],
+        "display_name": row["display_name"] or "",
+        "company": row["company"] or "",
+        "phone": row["phone"] or "",
+        "article_id": row["article_id"],
+        "article_title": row["article_title"] if "article_title" in keys and row["article_title"] else "",
+        "project_name": row["project_name"] or "",
+        "note": row["note"] or "",
+        "original_name": row["original_name"],
+        "file_size": row["file_size"] or 0,
+        "status": row["status"] or "submitted",
+        "review_note": row["review_note"] or "",
+        "source_ip": row["source_ip"] or "",
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
 
 
 def download_log_row_to_dict(row: sqlite3.Row) -> dict:
@@ -368,6 +484,7 @@ def init_db() -> None:
     DATA_DIR.mkdir(exist_ok=True)
     UPLOAD_DIR.mkdir(exist_ok=True)
     MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
+    SUBMISSIONS_DIR.mkdir(parents=True, exist_ok=True)
 
     with db() as conn:
         conn.executescript(
@@ -430,6 +547,7 @@ def init_db() -> None:
                 project_name text not null default '',
                 category text not null default '响应文件',
                 article_id integer,
+                is_common integer not null default 0,
                 summary text not null default '',
                 original_name text not null,
                 stored_name text not null,
@@ -437,6 +555,32 @@ def init_db() -> None:
                 status text not null default 'published',
                 sort_order integer not null default 0,
                 uploaded_by text not null default '',
+                created_at text not null,
+                updated_at text not null
+            );
+
+            create table if not exists article_materials (
+                article_id integer not null,
+                material_id integer not null,
+                primary key (article_id, material_id)
+            );
+
+            create table if not exists submissions (
+                id integer primary key autoincrement,
+                user_id integer not null,
+                username text not null,
+                display_name text not null default '',
+                company text not null default '',
+                phone text not null default '',
+                article_id integer,
+                project_name text not null default '',
+                note text not null default '',
+                original_name text not null,
+                stored_name text not null,
+                file_size integer not null default 0,
+                status text not null default 'submitted',
+                review_note text not null default '',
+                source_ip text not null default '',
                 created_at text not null,
                 updated_at text not null
             );
@@ -469,6 +613,19 @@ def init_db() -> None:
                 ("review_note", "text not null default ''"),
                 ("updated_at", "text not null default ''"),
             ],
+        )
+        ensure_columns(
+            conn,
+            "materials",
+            [
+                ("is_common", "integer not null default 0"),
+            ],
+        )
+        conn.execute(
+            """
+            insert or ignore into article_materials (article_id, material_id)
+            select article_id, id from materials where article_id is not null and article_id > 0
+            """
         )
 
         admin = conn.execute("select id from users where username = 'admin'").fetchone()
@@ -581,6 +738,10 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/articles":
             self.handle_public_articles(parsed)
             return
+        if re.fullmatch(r"/api/articles/\d+/materials\.zip", parsed.path):
+            article_id = int(parsed.path.split("/")[3])
+            self.handle_download_article_materials_zip(article_id)
+            return
         if parsed.path.startswith("/api/articles/"):
             self.handle_public_article(parsed.path)
             return
@@ -594,6 +755,13 @@ class CMSHandler(SimpleHTTPRequestHandler):
             material_id = int(parsed.path.split("/")[3])
             self.handle_download_material(material_id)
             return
+        if parsed.path == "/api/submissions":
+            self.handle_my_submissions(parsed)
+            return
+        if re.fullmatch(r"/api/submissions/\d+/download", parsed.path):
+            sub_id = int(parsed.path.split("/")[3])
+            self.handle_download_submission(sub_id)
+            return
         if parsed.path == "/api/admin/articles":
             self.handle_admin_articles(parsed)
             return
@@ -602,6 +770,12 @@ class CMSHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/admin/materials":
             self.handle_admin_materials(parsed)
+            return
+        if parsed.path == "/api/admin/submissions":
+            self.handle_admin_submissions(parsed)
+            return
+        if parsed.path == "/api/admin/submissions/export.zip":
+            self.handle_admin_export_submissions_zip(parsed)
             return
         if parsed.path == "/api/admin/users":
             self.handle_admin_users(parsed)
@@ -653,6 +827,9 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/admin/users":
             self.handle_admin_create_user()
             return
+        if parsed.path == "/api/submissions":
+            self.handle_upload_submission()
+            return
         if parsed.path == "/api/inquiries":
             self.handle_submit_inquiry()
             return
@@ -672,10 +849,16 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if parsed.path.startswith("/api/admin/users/"):
             self.handle_admin_update_user(self.article_id_from_path(parsed.path))
             return
+        if parsed.path.startswith("/api/admin/submissions/"):
+            self.handle_admin_review_submission(self.article_id_from_path(parsed.path))
+            return
         self.not_found()
 
     def do_DELETE(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/submissions/"):
+            self.handle_delete_submission(self.article_id_from_path(parsed.path))
+            return
         if parsed.path.startswith("/api/admin/articles/"):
             article_id = self.article_id_from_path(parsed.path)
             if not article_id:
@@ -684,6 +867,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
             if not self.require_admin():
                 return
             with db() as conn:
+                conn.execute("delete from article_materials where article_id = ?", (article_id,))
                 conn.execute("delete from articles where id = ?", (article_id,))
             self.write_json({"ok": True})
             return
@@ -703,6 +887,9 @@ class CMSHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path.startswith("/api/admin/users/"):
             self.handle_admin_delete_user(self.article_id_from_path(parsed.path))
+            return
+        if parsed.path.startswith("/api/admin/submissions/"):
+            self.handle_admin_delete_submission(self.article_id_from_path(parsed.path))
             return
         self.not_found()
 
@@ -940,7 +1127,13 @@ class CMSHandler(SimpleHTTPRequestHandler):
                 f"select * from articles {clause} order by date(published_at) desc, sort_order desc, id desc",
                 values,
             ).fetchall()
-        self.write_json({"ok": True, "articles": [article_row_to_dict(row) for row in rows]})
+            mat_map = article_material_ids_map(conn, [row["id"] for row in rows])
+        articles = []
+        for row in rows:
+            item = article_row_to_dict(row)
+            item["material_ids"] = mat_map.get(row["id"], [])
+            articles.append(item)
+        self.write_json({"ok": True, "articles": articles})
 
     def handle_submit_inquiry(self) -> None:
         length = int(self.headers.get("Content-Length", "0"))
@@ -1237,6 +1430,42 @@ class CMSHandler(SimpleHTTPRequestHandler):
             conn.execute("delete from sessions where user_id = ? and token != ?", (user["id"], current_token))
         self.write_json({"ok": True})
 
+    def fetch_materials_for_article(
+        self,
+        conn: sqlite3.Connection,
+        article_id: int,
+        include_archived: bool = False,
+    ) -> tuple[sqlite3.Row | None, list[sqlite3.Row]]:
+        article = conn.execute("select id, title, category, status from articles where id = ?", (article_id,)).fetchone()
+        if not article:
+            return None, []
+        status_clause = "" if include_archived else "and m.status = 'published'"
+        include_common = article["category"] == "auction"
+        if include_common:
+            rows = conn.execute(
+                f"""
+                select distinct m.*,
+                    case when am.article_id is not null then 0 else 1 end as common_rank
+                from materials m
+                left join article_materials am on am.material_id = m.id and am.article_id = ?
+                where (am.article_id is not null or m.is_common = 1) {status_clause}
+                order by common_rank asc, m.sort_order desc, datetime(m.updated_at) desc, m.id desc
+                """,
+                (article_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"""
+                select distinct m.*
+                from materials m
+                join article_materials am on am.material_id = m.id
+                where am.article_id = ? {status_clause}
+                order by m.sort_order desc, datetime(m.updated_at) desc, m.id desc
+                """,
+                (article_id,),
+            ).fetchall()
+        return article, rows
+
     def handle_public_materials(self, parsed) -> None:
         qs = parse_qs(parsed.query)
         article_id_raw = (qs.get("article_id", [""])[0] or "").strip()
@@ -1248,39 +1477,116 @@ class CMSHandler(SimpleHTTPRequestHandler):
             self.error_json(401, "请先登录后查看拍卖资料")
             return
 
-        where = ["m.status = 'published'"]
-        values: list[object] = []
-        if article_id_raw:
-            try:
-                where.append("m.article_id = ?")
-                values.append(int(article_id_raw))
-            except ValueError:
-                self.error_json(400, "无效文章 ID")
-                return
-        if category:
-            where.append("m.category = ?")
-            values.append(category)
-        if keyword:
-            like = f"%{keyword}%"
-            where.append("(m.title like ? or m.project_name like ? or m.original_name like ? or m.summary like ?)")
-            values.extend([like, like, like, like])
-
         with db() as conn:
+            if article_id_raw:
+                try:
+                    article_id = int(article_id_raw)
+                except ValueError:
+                    self.error_json(400, "无效文章 ID")
+                    return
+                article, rows = self.fetch_materials_for_article(conn, article_id, include_archived=False)
+                if not article:
+                    self.write_json({"ok": True, "requires_login": user is None, "count": 0, "materials": []})
+                    return
+                links = material_links_map(conn, [r["id"] for r in rows])
+                items = [material_row_to_dict(r, linked_articles=links.get(r["id"], [])) for r in rows]
+                self.write_json({
+                    "ok": True,
+                    "requires_login": user is None,
+                    "count": len(items),
+                    "article_title": article["title"],
+                    "materials": items,
+                })
+                return
+
+            where = ["m.status = 'published'"]
+            values: list[object] = []
+            if category:
+                where.append("m.category = ?")
+                values.append(category)
+            if keyword:
+                like = f"%{keyword}%"
+                where.append("(m.title like ? or m.project_name like ? or m.original_name like ? or m.summary like ?)")
+                values.extend([like, like, like, like])
             rows = conn.execute(
                 f"""
-                select m.*, a.title as article_title
+                select m.*
                 from materials m
-                left join articles a on a.id = m.article_id
                 where {' and '.join(where)}
-                order by m.sort_order desc, datetime(m.updated_at) desc, m.id desc
+                order by m.is_common desc, m.sort_order desc, datetime(m.updated_at) desc, m.id desc
                 """,
                 values,
             ).fetchall()
+            links = material_links_map(conn, [r["id"] for r in rows])
+            items = [material_row_to_dict(r, linked_articles=links.get(r["id"], [])) for r in rows]
         self.write_json({
             "ok": True,
             "requires_login": user is None,
-            "materials": [material_row_to_dict(row) for row in rows],
+            "count": len(items),
+            "materials": items,
         })
+
+    def handle_download_article_materials_zip(self, article_id: int) -> None:
+        user = self.require_user()
+        if not user:
+            return
+        with db() as conn:
+            article, rows = self.fetch_materials_for_article(conn, article_id, include_archived=False)
+            if not article or not rows:
+                self.error_json(404, "当前公告暂无可下载的响应材料")
+                return
+
+            buf = io.BytesIO()
+            used_names: set[str] = set()
+            included: list[sqlite3.Row] = []
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for row in rows:
+                    file_path = (MATERIALS_DIR / row["stored_name"]).resolve()
+                    if file_path.parent != MATERIALS_DIR.resolve() or not file_path.is_file():
+                        continue
+                    entry_name = safe_zip_entry_name(row["original_name"], used_names)
+                    zf.writestr(entry_name, file_path.read_bytes())
+                    included.append(row)
+
+            if not included:
+                self.error_json(404, "服务器材料文件缺失，请联系管理员")
+                return
+
+            timestamp = now_iso()
+            ip = self.client_ip()
+            for row in included:
+                conn.execute(
+                    """
+                    insert into download_logs
+                    (user_id, username, display_name, company, phone, material_id, material_title, original_name, source_ip, downloaded_at)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        user["id"],
+                        user["username"],
+                        user["display_name"] or "",
+                        user["company"] or "",
+                        user["phone"] or "",
+                        row["id"],
+                        f"[ZIP打包] {row['title']}",
+                        row["original_name"],
+                        ip,
+                        timestamp,
+                    ),
+                )
+
+        zip_bytes = buf.getvalue()
+        safe_title = re.sub(r'[\\/:*?"<>|\r\n]+', "_", (article["title"] or f"公告{article_id}").strip())[:50]
+        download_name = f"{safe_title}-响应材料.zip"
+        ascii_fallback = f"auction-{article_id}-materials.zip"
+        encoded_name = quote(download_name, safe="")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_name}')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(zip_bytes)))
+        self.end_headers()
+        self.wfile.write(zip_bytes)
 
     def handle_download_material(self, material_id: int) -> None:
         user = self.require_user()
@@ -1348,18 +1654,19 @@ class CMSHandler(SimpleHTTPRequestHandler):
         with db() as conn:
             rows = conn.execute(
                 f"""
-                select m.*, a.title as article_title,
+                select m.*,
                     (select count(*) from download_logs d where d.material_id = m.id) as download_count
                 from materials m
-                left join articles a on a.id = m.article_id
                 {clause}
-                order by m.sort_order desc, datetime(m.updated_at) desc, m.id desc
+                order by m.is_common desc, m.sort_order desc, datetime(m.updated_at) desc, m.id desc
                 """,
                 values,
             ).fetchall()
-        self.write_json({"ok": True, "materials": [material_row_to_dict(row, include_internal=True) for row in rows]})
+            links = material_links_map(conn, [r["id"] for r in rows])
+            items = [material_row_to_dict(row, include_internal=True, linked_articles=links.get(row["id"], [])) for row in rows]
+        self.write_json({"ok": True, "materials": items})
 
-    def parse_multipart(self, max_bytes: int) -> tuple[dict[str, str], dict[str, tuple[str, bytes]]] | None:
+    def parse_multipart(self, max_bytes: int) -> tuple[dict[str, list[str]], dict[str, list[tuple[str, bytes]]]] | None:
         content_type = self.headers.get("Content-Type", "")
         if "multipart/form-data" not in content_type or "boundary=" not in content_type:
             self.error_json(400, "请使用表单文件上传")
@@ -1369,12 +1676,12 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if length <= 0:
             self.error_json(400, "请求内容为空")
             return None
-        if length > max_bytes + 512 * 1024:
-            self.error_json(413, f"文件大小不能超过 {max_bytes // (1024 * 1024)}MB")
+        if length > max_bytes + 1024 * 1024:
+            self.error_json(413, f"单次上传总大小不能超过 {max_bytes // (1024 * 1024)}MB")
             return None
         raw = self.rfile.read(length)
-        fields: dict[str, str] = {}
-        files: dict[str, tuple[str, bytes]] = {}
+        fields: dict[str, list[str]] = {}
+        files: dict[str, list[tuple[str, bytes]]] = {}
         marker = b"--" + boundary
         for part in raw.split(marker)[1:]:
             if part.startswith(b"--"):
@@ -1393,9 +1700,9 @@ class CMSHandler(SimpleHTTPRequestHandler):
             if "filename=" in header_text or "filename*=" in header_text:
                 filename = self.extract_filename(header_text)
                 if body:
-                    files[field_name] = (filename, body)
+                    files.setdefault(field_name, []).append((filename, body))
             else:
-                fields[field_name] = body.decode("utf-8", errors="replace")
+                fields.setdefault(field_name, []).append(body.decode("utf-8", errors="replace"))
         return fields, files
 
     def handle_admin_save_material(self, material_id: int | None = None) -> None:
@@ -1405,61 +1712,69 @@ class CMSHandler(SimpleHTTPRequestHandler):
         parsed_form = self.parse_multipart(MAX_MATERIAL_BYTES)
         if parsed_form is None:
             return
-        fields, files = parsed_form
+        fields_multi, files_multi = parsed_form
 
-        title = (fields.get("title") or "").strip()
-        project_name = (fields.get("project_name") or "").strip()
-        category = (fields.get("category") or "响应文件").strip()
-        summary = (fields.get("summary") or "").strip()
-        status = (fields.get("status") or "published").strip()
-        article_id_raw = (fields.get("article_id") or "").strip()
-        sort_order_raw = (fields.get("sort_order") or "0").strip()
+        def get_field(name: str, default: str = "") -> str:
+            vals = fields_multi.get(name)
+            return vals[-1].strip() if vals else default
 
-        if not title:
-            self.error_json(400, "请填写资料名称")
-            return
+        title = get_field("title")
+        project_name = get_field("project_name")
+        category = get_field("category", "响应文件")
+        summary = get_field("summary")
+        status = get_field("status", "published")
+        is_common = 1 if get_field("is_common") in ("1", "true", "on", "yes") else 0
+        sort_order_raw = get_field("sort_order", "0")
+
+        raw_article_ids: list[str] = []
+        raw_article_ids.extend(fields_multi.get("article_ids", []))
+        raw_article_ids.extend(fields_multi.get("article_id", []))
+        article_ids = parse_id_list(",".join(raw_article_ids))
+        primary_article_id = article_ids[0] if article_ids else None
+
         if category not in MATERIAL_CATEGORIES:
             category = "其他材料"
         if status not in MATERIAL_STATUSES:
             status = "published"
-        article_id: int | None = None
-        if article_id_raw:
-            try:
-                article_id = int(article_id_raw)
-            except ValueError:
-                self.error_json(400, "关联公告 ID 无效")
-                return
         try:
             sort_order = int(sort_order_raw or "0")
         except ValueError:
             sort_order = 0
 
-        uploaded = files.get("file")
-        stored_name = ""
-        original_name = ""
-        file_size = 0
-        if uploaded:
-            original_name, body = uploaded
-            original_name = Path(original_name).name.strip() or "material.pdf"
+        uploaded_files = [*files_multi.get("files", []), *files_multi.get("file", [])]
+        for orig_name, body in uploaded_files:
+            clean_name = Path(orig_name).name.strip() or "material.pdf"
             if len(body) > MAX_MATERIAL_BYTES:
-                self.error_json(413, "文件大小不能超过 20MB")
+                self.error_json(413, f"文件“{clean_name}”超过 20MB 限制")
                 return
-            suffix = Path(original_name).suffix.lower()
+            suffix = Path(clean_name).suffix.lower()
             if suffix not in MATERIAL_SUFFIXES:
-                self.error_json(400, "仅支持 pdf、doc、docx、xls、xlsx、zip、rar 格式文件")
+                self.error_json(400, f"文件“{clean_name}”格式不支持（仅支持 pdf/doc/docx/xls/xlsx/zip/rar）")
                 return
-            MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
-            stored_name = f"{datetime.now().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(6)}{suffix}"
-            (MATERIALS_DIR / stored_name).write_bytes(body)
-            file_size = len(body)
-        elif not material_id:
-            self.error_json(400, "请选择要上传的响应文件")
+
+        if not material_id and not uploaded_files:
+            self.error_json(400, "请选择至少一个要上传的响应文件")
+            return
+        if material_id and not title:
+            self.error_json(400, "请填写资料名称")
             return
 
         timestamp = now_iso()
-        old_stored_name = ""
-        with db() as conn:
-            if material_id:
+        MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
+
+        if material_id:
+            old_stored_name = ""
+            stored_name = ""
+            original_name = ""
+            file_size = 0
+            if uploaded_files:
+                orig_name, body = uploaded_files[0]
+                original_name = Path(orig_name).name.strip() or "material.pdf"
+                suffix = Path(original_name).suffix.lower()
+                stored_name = f"{datetime.now().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(6)}{suffix}"
+                (MATERIALS_DIR / stored_name).write_bytes(body)
+                file_size = len(body)
+            with db() as conn:
                 existing = conn.execute("select * from materials where id = ?", (material_id,)).fetchone()
                 if not existing:
                     if stored_name:
@@ -1475,39 +1790,73 @@ class CMSHandler(SimpleHTTPRequestHandler):
                 conn.execute(
                     """
                     update materials set
-                    title = ?, project_name = ?, category = ?, article_id = ?, summary = ?,
+                    title = ?, project_name = ?, category = ?, article_id = ?, is_common = ?, summary = ?,
                     original_name = ?, stored_name = ?, file_size = ?, status = ?, sort_order = ?, updated_at = ?
                     where id = ?
                     """,
-                    (title, project_name, category, article_id, summary, original_name, stored_name, file_size, status, sort_order, timestamp, material_id),
+                    (
+                        title, project_name, category, primary_article_id, is_common, summary,
+                        original_name, stored_name, file_size, status, sort_order, timestamp, material_id,
+                    ),
                 )
-            else:
+                conn.execute("delete from article_materials where material_id = ?", (material_id,))
+                for aid in article_ids:
+                    conn.execute("insert or ignore into article_materials (article_id, material_id) values (?, ?)", (aid, material_id))
+                row = conn.execute(
+                    """
+                    select m.*, (select count(*) from download_logs d where d.material_id = m.id) as download_count
+                    from materials m where m.id = ?
+                    """,
+                    (material_id,),
+                ).fetchone()
+                links = material_links_map(conn, [material_id])
+            if old_stored_name and old_stored_name != stored_name:
+                old_path = (MATERIALS_DIR / old_stored_name).resolve()
+                if old_path.parent == MATERIALS_DIR.resolve():
+                    old_path.unlink(missing_ok=True)
+            item = material_row_to_dict(row, include_internal=True, linked_articles=links.get(material_id, []))
+            self.write_json({"ok": True, "material": item, "materials": [item]})
+            return
+
+        # Batch upload 1 or more new files
+        created_ids: list[int] = []
+        with db() as conn:
+            for orig_name, body in uploaded_files:
+                original_name = Path(orig_name).name.strip() or "material.pdf"
+                suffix = Path(original_name).suffix.lower()
+                stored_name = f"{datetime.now().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(6)}{suffix}"
+                (MATERIALS_DIR / stored_name).write_bytes(body)
+                if len(uploaded_files) == 1 and title:
+                    item_title = title
+                else:
+                    stem = Path(original_name).stem.strip() or original_name
+                    item_title = f"{title} - {stem}" if title else stem
                 cur = conn.execute(
                     """
                     insert into materials
-                    (title, project_name, category, article_id, summary, original_name, stored_name, file_size, status, sort_order, uploaded_by, created_at, updated_at)
-                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (title, project_name, category, article_id, is_common, summary, original_name, stored_name, file_size, status, sort_order, uploaded_by, created_at, updated_at)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (title, project_name, category, article_id, summary, original_name, stored_name, file_size, status, sort_order, admin["username"], timestamp, timestamp),
+                    (
+                        item_title, project_name, category, primary_article_id, is_common, summary,
+                        original_name, stored_name, len(body), status, sort_order, admin["username"], timestamp, timestamp,
+                    ),
                 )
-                material_id = cur.lastrowid
-            row = conn.execute(
-                """
-                select m.*, a.title as article_title,
-                    (select count(*) from download_logs d where d.material_id = m.id) as download_count
-                from materials m
-                left join articles a on a.id = m.article_id
-                where m.id = ?
+                mid = cur.lastrowid
+                created_ids.append(mid)
+                for aid in article_ids:
+                    conn.execute("insert or ignore into article_materials (article_id, material_id) values (?, ?)", (aid, mid))
+            placeholders = ", ".join("?" for _ in created_ids)
+            rows = conn.execute(
+                f"""
+                select m.*, (select count(*) from download_logs d where d.material_id = m.id) as download_count
+                from materials m where m.id in ({placeholders}) order by m.id desc
                 """,
-                (material_id,),
-            ).fetchone()
-
-        if old_stored_name and old_stored_name != stored_name:
-            old_path = (MATERIALS_DIR / old_stored_name).resolve()
-            if old_path.parent == MATERIALS_DIR.resolve():
-                old_path.unlink(missing_ok=True)
-
-        self.write_json({"ok": True, "material": material_row_to_dict(row, include_internal=True)})
+                created_ids,
+            ).fetchall()
+            links = material_links_map(conn, created_ids)
+            created_items = [material_row_to_dict(r, include_internal=True, linked_articles=links.get(r["id"], [])) for r in rows]
+        self.write_json({"ok": True, "count": len(created_items), "material": created_items[0], "materials": created_items})
 
     def handle_admin_update_material(self, material_id: int | None) -> None:
         if not material_id:
@@ -1534,26 +1883,36 @@ class CMSHandler(SimpleHTTPRequestHandler):
             if category not in MATERIAL_CATEGORIES:
                 category = existing["category"]
             summary = (payload.get("summary") if "summary" in payload else existing["summary"]).strip()
+            is_common = (1 if payload.get("is_common") else 0) if "is_common" in payload else (existing["is_common"] or 0)
             article_id = existing["article_id"]
-            if "article_id" in payload:
+            if "article_ids" in payload:
+                article_ids = parse_id_list(payload.get("article_ids"))
+                article_id = article_ids[0] if article_ids else None
+                conn.execute("delete from article_materials where material_id = ?", (material_id,))
+                for aid in article_ids:
+                    conn.execute("insert or ignore into article_materials (article_id, material_id) values (?, ?)", (aid, material_id))
+            elif "article_id" in payload:
                 raw_aid = payload.get("article_id")
                 article_id = int(raw_aid) if raw_aid not in ("", None) else None
+                conn.execute("delete from article_materials where material_id = ?", (material_id,))
+                if article_id:
+                    conn.execute("insert or ignore into article_materials (article_id, material_id) values (?, ?)", (article_id, material_id))
             conn.execute(
                 """
-                update materials set title = ?, project_name = ?, category = ?, article_id = ?, summary = ?, status = ?, updated_at = ?
+                update materials set title = ?, project_name = ?, category = ?, article_id = ?, is_common = ?, summary = ?, status = ?, updated_at = ?
                 where id = ?
                 """,
-                (title, project_name, category, article_id, summary, status, now_iso(), material_id),
+                (title, project_name, category, article_id, is_common, summary, status, now_iso(), material_id),
             )
             row = conn.execute(
                 """
-                select m.*, a.title as article_title,
-                    (select count(*) from download_logs d where d.material_id = m.id) as download_count
-                from materials m left join articles a on a.id = m.article_id where m.id = ?
+                select m.*, (select count(*) from download_logs d where d.material_id = m.id) as download_count
+                from materials m where m.id = ?
                 """,
                 (material_id,),
             ).fetchone()
-        self.write_json({"ok": True, "material": material_row_to_dict(row, include_internal=True)})
+            links = material_links_map(conn, [material_id])
+        self.write_json({"ok": True, "material": material_row_to_dict(row, include_internal=True, linked_articles=links.get(material_id, []))})
 
     def handle_admin_delete_material(self, material_id: int | None) -> None:
         if not material_id:
@@ -1566,10 +1925,353 @@ class CMSHandler(SimpleHTTPRequestHandler):
             row = conn.execute("select stored_name from materials where id = ?", (material_id,)).fetchone()
             if row:
                 stored_name = row["stored_name"]
+            conn.execute("delete from article_materials where material_id = ?", (material_id,))
             conn.execute("delete from materials where id = ?", (material_id,))
         if stored_name:
             path = (MATERIALS_DIR / stored_name).resolve()
             if path.parent == MATERIALS_DIR.resolve():
+                path.unlink(missing_ok=True)
+        self.write_json({"ok": True})
+
+    def handle_my_submissions(self, parsed) -> None:
+        user = self.require_user()
+        if not user:
+            return
+        qs = parse_qs(parsed.query)
+        article_id_raw = (qs.get("article_id", [""])[0] or "").strip()
+        where = ["s.user_id = ?"]
+        values: list[object] = [user["id"]]
+        if article_id_raw:
+            try:
+                where.append("s.article_id = ?")
+                values.append(int(article_id_raw))
+            except ValueError:
+                self.error_json(400, "无效公告 ID")
+                return
+        with db() as conn:
+            rows = conn.execute(
+                f"""
+                select s.*, a.title as article_title
+                from submissions s
+                left join articles a on a.id = s.article_id
+                where {' and '.join(where)}
+                order by s.id desc
+                limit 100
+                """,
+                values,
+            ).fetchall()
+        self.write_json({"ok": True, "submissions": [submission_row_to_dict(r) for r in rows]})
+
+    def handle_upload_submission(self) -> None:
+        user = self.require_user()
+        if not user:
+            return
+        parsed_form = self.parse_multipart(MAX_MATERIAL_BYTES)
+        if parsed_form is None:
+            return
+        fields_multi, files_multi = parsed_form
+
+        def get_field(name: str, default: str = "") -> str:
+            vals = fields_multi.get(name)
+            return vals[-1].strip() if vals else default
+
+        article_id_raw = get_field("article_id")
+        project_name = get_field("project_name")
+        note = get_field("note")
+        article_id: int | None = None
+        if article_id_raw:
+            try:
+                article_id = int(article_id_raw)
+            except ValueError:
+                self.error_json(400, "关联公告 ID 无效")
+                return
+        if not article_id and not project_name:
+            self.error_json(400, "请选择对应拍卖公告或填写项目名称")
+            return
+
+        uploaded_files = [*files_multi.get("files", []), *files_multi.get("file", [])]
+        if not uploaded_files:
+            self.error_json(400, "请选择要上传的报名盖章材料")
+            return
+        for orig_name, body in uploaded_files:
+            clean_name = Path(orig_name).name.strip() or "submission.pdf"
+            if len(body) > MAX_MATERIAL_BYTES:
+                self.error_json(413, f"文件“{clean_name}”超过 20MB 限制")
+                return
+            suffix = Path(clean_name).suffix.lower()
+            if suffix not in SUBMISSION_SUFFIXES:
+                self.error_json(400, f"文件“{clean_name}”格式不支持（支持 pdf/doc/docx/xls/xlsx/zip/rar/jpg/png）")
+                return
+
+        SUBMISSIONS_DIR.mkdir(parents=True, exist_ok=True)
+        timestamp = now_iso()
+        source_ip = self.client_ip()
+        created_ids: list[int] = []
+        with db() as conn:
+            if article_id and not project_name:
+                art = conn.execute("select title from articles where id = ?", (article_id,)).fetchone()
+                if art:
+                    project_name = art["title"]
+            for orig_name, body in uploaded_files:
+                original_name = Path(orig_name).name.strip() or "submission.pdf"
+                suffix = Path(original_name).suffix.lower()
+                stored_name = f"sub-{datetime.now().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(6)}{suffix}"
+                (SUBMISSIONS_DIR / stored_name).write_bytes(body)
+                cur = conn.execute(
+                    """
+                    insert into submissions
+                    (user_id, username, display_name, company, phone, article_id, project_name, note,
+                     original_name, stored_name, file_size, status, review_note, source_ip, created_at, updated_at)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'submitted', '', ?, ?, ?)
+                    """,
+                    (
+                        user["id"],
+                        user["username"],
+                        user["display_name"] or user["username"],
+                        user["company"] or "",
+                        user["phone"] or user["username"],
+                        article_id,
+                        project_name,
+                        note,
+                        original_name,
+                        stored_name,
+                        len(body),
+                        source_ip,
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+                created_ids.append(cur.lastrowid)
+            placeholders = ", ".join("?" for _ in created_ids)
+            rows = conn.execute(
+                f"""
+                select s.*, a.title as article_title
+                from submissions s
+                left join articles a on a.id = s.article_id
+                where s.id in ({placeholders}) order by s.id desc
+                """,
+                created_ids,
+            ).fetchall()
+        self.write_json({
+            "ok": True,
+            "count": len(created_ids),
+            "message": f"已成功上传 {len(created_ids)} 份报名材料，等待工作人员审阅。",
+            "submissions": [submission_row_to_dict(r) for r in rows],
+        })
+
+    def handle_download_submission(self, sub_id: int) -> None:
+        user = self.require_user()
+        if not user:
+            return
+        with db() as conn:
+            row = conn.execute("select * from submissions where id = ?", (sub_id,)).fetchone()
+        if not row:
+            self.error_json(404, "报名材料不存在")
+            return
+        if row["user_id"] != user["id"] and user["role"] not in ADMIN_ROLES:
+            self.error_json(403, "无权下载他人提交的报名材料")
+            return
+        file_path = (SUBMISSIONS_DIR / row["stored_name"]).resolve()
+        if file_path.parent != SUBMISSIONS_DIR.resolve() or not file_path.is_file():
+            self.error_json(404, "服务器文件缺失")
+            return
+        data = file_path.read_bytes()
+        suffix = Path(row["original_name"]).suffix.lower() or ".bin"
+        ascii_fallback = f"submission-{sub_id}{suffix}"
+        encoded_name = quote(row["original_name"], safe="")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_name}')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def handle_delete_submission(self, sub_id: int | None) -> None:
+        user = self.require_user()
+        if not user:
+            return
+        if not sub_id:
+            self.error_json(400, "无效材料 ID")
+            return
+        stored_name = ""
+        with db() as conn:
+            row = conn.execute("select * from submissions where id = ?", (sub_id,)).fetchone()
+            if not row:
+                self.error_json(404, "记录不存在")
+                return
+            is_admin = user["role"] in ADMIN_ROLES
+            if row["user_id"] != user["id"] and not is_admin:
+                self.error_json(403, "无权删除他人材料")
+                return
+            if not is_admin and row["status"] == "approved":
+                self.error_json(400, "已审核合格的材料不可自行删除，如需变更请联系管理员")
+                return
+            stored_name = row["stored_name"]
+            conn.execute("delete from submissions where id = ?", (sub_id,))
+        if stored_name:
+            path = (SUBMISSIONS_DIR / stored_name).resolve()
+            if path.parent == SUBMISSIONS_DIR.resolve():
+                path.unlink(missing_ok=True)
+        self.write_json({"ok": True})
+
+    def handle_admin_submissions(self, parsed) -> None:
+        if not self.require_admin():
+            return
+        qs = parse_qs(parsed.query)
+        article_id_raw = (qs.get("article_id", [""])[0] or "").strip()
+        status = (qs.get("status", [""])[0] or "").strip()
+        keyword = (qs.get("q", [""])[0] or "").strip()
+        where: list[str] = []
+        values: list[object] = []
+        if article_id_raw:
+            try:
+                where.append("s.article_id = ?")
+                values.append(int(article_id_raw))
+            except ValueError:
+                pass
+        if status in SUBMISSION_STATUSES:
+            where.append("s.status = ?")
+            values.append(status)
+        if keyword:
+            like = f"%{keyword}%"
+            where.append("(s.company like ? or s.display_name like ? or s.phone like ? or s.project_name like ? or s.original_name like ?)")
+            values.extend([like, like, like, like, like])
+        clause = "where " + " and ".join(where) if where else ""
+        with db() as conn:
+            rows = conn.execute(
+                f"""
+                select s.*, a.title as article_title
+                from submissions s
+                left join articles a on a.id = s.article_id
+                {clause}
+                order by case s.status when 'submitted' then 0 when 'rejected' then 1 else 2 end, s.id desc
+                limit 300
+                """,
+                values,
+            ).fetchall()
+            counts_rows = conn.execute("select status, count(*) as cnt from submissions group by status").fetchall()
+        counts = {r["status"]: r["cnt"] for r in counts_rows}
+        self.write_json({
+            "ok": True,
+            "submissions": [submission_row_to_dict(r) for r in rows],
+            "counts": {
+                "submitted": counts.get("submitted", 0),
+                "approved": counts.get("approved", 0),
+                "rejected": counts.get("rejected", 0),
+            },
+        })
+
+    def handle_admin_export_submissions_zip(self, parsed) -> None:
+        if not self.require_admin():
+            return
+        qs = parse_qs(parsed.query)
+        article_id_raw = (qs.get("article_id", [""])[0] or "").strip()
+        status = (qs.get("status", [""])[0] or "").strip()
+        keyword = (qs.get("q", [""])[0] or "").strip()
+        where: list[str] = []
+        values: list[object] = []
+        if article_id_raw:
+            try:
+                where.append("s.article_id = ?")
+                values.append(int(article_id_raw))
+            except ValueError:
+                pass
+        if status in SUBMISSION_STATUSES:
+            where.append("s.status = ?")
+            values.append(status)
+        if keyword:
+            like = f"%{keyword}%"
+            where.append("(s.company like ? or s.display_name like ? or s.phone like ? or s.project_name like ? or s.original_name like ?)")
+            values.extend([like, like, like, like, like])
+        clause = "where " + " and ".join(where) if where else ""
+        with db() as conn:
+            rows = conn.execute(
+                f"""
+                select s.*, a.title as article_title
+                from submissions s
+                left join articles a on a.id = s.article_id
+                {clause}
+                order by s.company asc, s.display_name asc, s.id asc
+                limit 300
+                """,
+                values,
+            ).fetchall()
+        if not rows:
+            self.error_json(404, "当前筛选条件下没有可打包的报名材料")
+            return
+        buf = io.BytesIO()
+        used_names: set[str] = set()
+        added = 0
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for r in rows:
+                file_path = (SUBMISSIONS_DIR / r["stored_name"]).resolve()
+                if file_path.parent != SUBMISSIONS_DIR.resolve() or not file_path.is_file():
+                    continue
+                proj = (r["article_title"] or r["project_name"] or "未关联公告").strip()[:32]
+                who = f"{r['company'] or '未知单位'}-{r['display_name'] or r['username']}"
+                bad_chars = r'[\\/:*?"<>|\r\n]+'
+                proj_dir = re.sub(bad_chars, "_", proj)
+                who_dir = re.sub(bad_chars, "_", who)
+                folder = f"{proj_dir}/{who_dir}"
+                entry = safe_zip_entry_name(r["original_name"], used_names, folder=folder)
+                zf.writestr(entry, file_path.read_bytes())
+                added += 1
+        if not added:
+            self.error_json(404, "服务器报名文件缺失")
+            return
+        zip_bytes = buf.getvalue()
+        download_name = f"报名材料汇总-{datetime.now().strftime('%Y%m%d')}.zip"
+        encoded_name = quote(download_name, safe="")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", f'attachment; filename="submissions-export.zip"; filename*=UTF-8\'\'{encoded_name}')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(zip_bytes)))
+        self.end_headers()
+        self.wfile.write(zip_bytes)
+
+    def handle_admin_review_submission(self, sub_id: int | None) -> None:
+        if not self.require_admin():
+            return
+        if not sub_id:
+            self.error_json(400, "无效材料 ID")
+            return
+        payload = self.read_json()
+        status = (payload.get("status") or "").strip()
+        review_note = (payload.get("review_note") or "").strip()
+        if status not in SUBMISSION_STATUSES:
+            self.error_json(400, "审阅状态不正确")
+            return
+        with db() as conn:
+            conn.execute(
+                "update submissions set status = ?, review_note = ?, updated_at = ? where id = ?",
+                (status, review_note, now_iso(), sub_id),
+            )
+            row = conn.execute(
+                "select s.*, a.title as article_title from submissions s left join articles a on a.id = s.article_id where s.id = ?",
+                (sub_id,),
+            ).fetchone()
+        if not row:
+            self.error_json(404, "报名材料不存在")
+            return
+        self.write_json({"ok": True, "submission": submission_row_to_dict(row)})
+
+    def handle_admin_delete_submission(self, sub_id: int | None) -> None:
+        if not self.require_admin():
+            return
+        if not sub_id:
+            self.error_json(400, "无效材料 ID")
+            return
+        stored_name = ""
+        with db() as conn:
+            row = conn.execute("select stored_name from submissions where id = ?", (sub_id,)).fetchone()
+            if row:
+                stored_name = row["stored_name"]
+            conn.execute("delete from submissions where id = ?", (sub_id,))
+        if stored_name:
+            path = (SUBMISSIONS_DIR / stored_name).resolve()
+            if path.parent == SUBMISSIONS_DIR.resolve():
                 path.unlink(missing_ok=True)
         self.write_json({"ok": True})
 
@@ -1762,8 +2464,16 @@ class CMSHandler(SimpleHTTPRequestHandler):
                     (*data["values"], timestamp, timestamp),
                 )
                 article_id = cur.lastrowid
+            if "material_ids" in payload:
+                mat_ids = parse_id_list(payload.get("material_ids"))
+                conn.execute("delete from article_materials where article_id = ?", (article_id,))
+                for mid in mat_ids:
+                    conn.execute("insert or ignore into article_materials (article_id, material_id) values (?, ?)", (article_id, mid))
             row = conn.execute("select * from articles where id = ?", (article_id,)).fetchone()
-        self.write_json({"ok": True, "article": article_row_to_dict(row)})
+            mat_map = article_material_ids_map(conn, [article_id])
+        article_dict = article_row_to_dict(row)
+        article_dict["material_ids"] = mat_map.get(article_id, [])
+        self.write_json({"ok": True, "article": article_dict})
 
     def clean_article_payload(self, payload: dict) -> dict:
         title = (payload.get("title") or "").strip()

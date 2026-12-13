@@ -3,11 +3,11 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>拍卖资料下载中心 | 山东众信价格评估拍卖有限公司</title>
-    <meta name="description" content="山东众信拍卖业务响应文件、竞买须知与标的材料下载中心。">
+    <title>拍卖资料中心 | 山东众信价格评估拍卖有限公司</title>
+    <meta name="description" content="山东众信拍卖业务响应文件下载与盖章报名材料上传中心。">
     <meta name="robots" content="noindex,nofollow">
     <link rel="icon" href="assets/logo-original.png?v=20261123" type="image/png">
-    <link rel="stylesheet" href="styles.css?v=20261213-auth">
+    <link rel="stylesheet" href="styles.css?v=20261213-auth3">
 </head>
 <body>
     <header class="site-header">
@@ -28,7 +28,7 @@
                 <a href="insights.html">案例与动态</a>
                 <a href="monitor.html">招标监控</a>
                 <a href="contact.html">联系我们</a>
-                <a class="nav-auth-link active" href="materials.html" data-auth-nav>资料中心</a>
+                <a class="nav-auth-link active" href="/materials" data-auth-nav>资料中心</a>
             </nav>
         </div>
     </header>
@@ -37,8 +37,8 @@
         <section class="page-hero insights-hero auth-hero">
             <div class="container">
                 <span>Auction Materials</span>
-                <h1>拍卖资料下载中心</h1>
-                <p>面向经审核通过的拍卖业务人员及竞买响应方，提供已上架响应文件、竞买须知及项目材料下载。</p>
+                <h1>拍卖资料中心</h1>
+                <p>下载响应文件与通用模板，填妥盖章后可在此按项目提交报名材料。</p>
             </div>
         </section>
 
@@ -70,21 +70,70 @@
                     </form>
                 </section>
 
-                <div class="portal-toolbar">
-                    <input id="materialSearch" type="search" placeholder="搜索项目名称、资料标题或文件名...">
-                    <select id="materialCategoryFilter" aria-label="按资料类型筛选">
-                        <option value="">全部分类</option>
-                        <option value="响应文件">响应文件</option>
-                        <option value="竞买须知">竞买须知</option>
-                        <option value="标的清单">标的清单</option>
-                        <option value="补充材料">补充材料</option>
-                        <option value="其他材料">其他材料</option>
-                    </select>
-                    <span id="materialCount" class="portal-count">正在加载资料...</span>
+                <div class="portal-tabs" role="tablist">
+                    <button class="active" type="button" role="tab" data-portal-tab="download">响应文件与模板下载</button>
+                    <button type="button" role="tab" data-portal-tab="upload">上传盖章报名材料</button>
                 </div>
 
-                <div id="materialsList" class="materials-list">
-                    <p class="notice-empty">正在加载已上架响应文件...</p>
+                <div id="portalDownloadPanel" data-portal-panel="download">
+                    <div class="portal-toolbar">
+                        <input id="materialSearch" type="search" placeholder="搜索项目名称、资料标题或文件名...">
+                        <select id="materialCategoryFilter" aria-label="按资料类型筛选">
+                            <option value="">全部分类</option>
+                            <option value="通用模板">通用模板</option>
+                            <option value="响应文件">响应文件</option>
+                            <option value="竞买须知">竞买须知</option>
+                            <option value="标的清单">标的清单</option>
+                            <option value="补充材料">补充材料</option>
+                            <option value="其他材料">其他材料</option>
+                        </select>
+                        <span id="materialCount" class="portal-count">正在加载资料...</span>
+                    </div>
+
+                    <div id="materialsList" class="materials-list">
+                        <p class="notice-empty">正在加载已上架响应文件...</p>
+                    </div>
+                </div>
+
+                <div id="portalUploadPanel" class="hidden" data-portal-panel="upload">
+                    <div class="portal-upload-card">
+                        <h3>上传盖章报名材料</h3>
+                        <p class="auth-hint">下载并填妥盖章后，请选择对应拍卖公告或填写项目名称，可一次性多选多个文件上传（支持 PDF / Word / Excel / 图片 / ZIP / RAR，单次总计不超过 20MB）。</p>
+                        <form id="portalSubmissionForm" class="portal-sub-form">
+                            <label>
+                                选择对应拍卖公告
+                                <select id="submissionArticleSelect" name="article_id">
+                                    <option value="">请选择拍卖公告（或下方手动填项目名）</option>
+                                </select>
+                            </label>
+                            <label>
+                                项目名称（未选公告时必填）
+                                <input name="project_name" type="text" maxlength="120" placeholder="例如：济宁人寿车辆拍卖项目">
+                            </label>
+                            <label class="full">
+                                选择报名盖章文件（支持多选）
+                                <input name="files" type="file" multiple required accept=".pdf,.doc,.docx,.xls,.xlsx,.zip,.rar,.jpg,.jpeg,.png">
+                            </label>
+                            <label class="full">
+                                备注说明（可选）
+                                <input name="note" type="text" maxlength="200" placeholder="可填写竞买标的编号、联系人或补充说明">
+                            </label>
+                            <div class="portal-pwd-actions">
+                                <button class="btn primary" type="submit">提交上传</button>
+                            </div>
+                            <p id="portalSubmissionMsg" class="form-message"></p>
+                        </form>
+                    </div>
+
+                    <div class="portal-upload-card" style="margin-top: 20px;">
+                        <div class="portal-sub-head">
+                            <h3>我已提交的报名材料</h3>
+                            <button id="refreshMySubsBtn" class="btn outline" type="button">刷新</button>
+                        </div>
+                        <div id="mySubmissionsList" class="materials-list">
+                            <p class="notice-empty">暂无已提交的报名材料。</p>
+                        </div>
+                    </div>
                 </div>
             </div>
         </section>
@@ -114,7 +163,7 @@
         <div class="footer-bottom">© 2026 山东众信价格评估拍卖有限公司 版权所有 | 鲁ICP备2026030121号-1</div>
     </footer>
 
-    <script src="script.js?v=20261213-auth"></script>
-    <script src="materials.js?v=20261213-auth2"></script>
+    <script src="script.js?v=20261213-auth3"></script>
+    <script src="materials.js?v=20261213-auth3"></script>
 </body>
 </html>

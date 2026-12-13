@@ -25,9 +25,18 @@ const state = {
     articles: [],
     inquiries: [],
     materials: [],
+    submissions: [],
     members: [],
     downloadLogs: [],
     currentView: "dashboard",
+    selectedMaterialArticleIds: new Set(),
+    selectedArticleMaterialIds: new Set(),
+};
+
+const submissionStatusLabels = {
+    submitted: "待审阅",
+    approved: "已合格",
+    rejected: "需补充",
 };
 
 const userStatusLabels = {
@@ -64,6 +73,7 @@ const panels = {
     articles: document.querySelector("#articlesPanel"),
     inquiries: document.querySelector("#inquiriesPanel"),
     materials: document.querySelector("#materialsPanel"),
+    submissions: document.querySelector("#submissionsPanel"),
     members: document.querySelector("#membersPanel"),
     editor: document.querySelector("#editorPanel"),
     settings: document.querySelector("#settingsPanel"),
@@ -345,9 +355,10 @@ function switchView(view) {
         dashboard: ["工作台", "管理公告、动态、招商信息和案例内容。"],
         articles: ["内容管理", "筛选、编辑、发布或下架内容。"],
         inquiries: ["客户需求", "查看官网表单提交，并记录后续联系状态。"],
-        materials: ["响应文件管理", "上传、维护并上下架供拍卖人员下载的响应文件与材料。"],
+        materials: ["响应文件管理", "批量上传通用模板与响应文件，支持多选关联公告。"],
+        submissions: ["报名材料管理", "按拍卖公告或项目审阅、导出竞买人上传的盖章报名材料。"],
         members: ["人员审核与日志", "审核前台注册的拍卖人员账号、开通内部账号并查看下载留痕。"],
-        editor: ["内容编辑", "填写标题、栏目、摘要和发布状态。"],
+        editor: ["内容编辑", "填写标题、栏目、摘要、正文，并可直接勾选已有响应文件。"],
         settings: ["账号设置", "维护管理员登录密码。"],
     };
     viewTitle.textContent = titles[view][0];
@@ -360,12 +371,19 @@ function switchView(view) {
         loadInquiries();
     }
     if (view === "materials") {
-        loadArticles().then(populateMaterialArticleOptions).catch(() => {});
+        loadArticles().then(renderMaterialArticlesPicker).catch(() => {});
         loadMaterials();
+    }
+    if (view === "submissions") {
+        loadArticles().then(populateSubmissionArticleFilter).catch(() => {});
+        loadSubmissions();
     }
     if (view === "members") {
         loadMembers();
         loadDownloadLogs();
+    }
+    if (view === "editor") {
+        loadMaterials().then(renderArticleMaterialsPicker).catch(() => {});
     }
 }
 
@@ -381,6 +399,7 @@ async function checkLogin() {
         userInfo.textContent = `${data.user.display_name || data.user.username} · ${userRoleLabels[data.user.role] || data.user.role}`;
         switchView("dashboard");
         loadMembers().catch(() => {});
+        loadSubmissions().catch(() => {});
     } else {
         window.location.href = `/login?next=${encodeURIComponent("/admin")}`;
     }
@@ -535,10 +554,12 @@ function fillForm(article = null) {
     form.elements.summary.value = article?.summary || "";
     setEditorContent(article?.body || "");
     form.elements.cover_image.value = article?.cover_image || "";
+    state.selectedArticleMaterialIds = new Set((article?.material_ids || []).map((id) => Number(id)));
     updateTagHelp();
     updateCoverPreview(form.elements.cover_image.value);
     showMessage(document.querySelector("#editorMessage"), "");
     switchView("editor");
+    renderArticleMaterialsPicker();
 }
 
 function formPayload() {
@@ -555,6 +576,7 @@ function formPayload() {
         summary: form.elements.summary.value,
         body: form.elements.body.value,
         cover_image: form.elements.cover_image.value,
+        material_ids: Array.from(state.selectedArticleMaterialIds),
     });
 }
 
@@ -923,26 +945,69 @@ function formatFileSize(bytes) {
     return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function populateMaterialArticleOptions() {
-    const select = document.querySelector("#materialArticleSelect");
-    if (!select) {
+function renderMaterialArticlesPicker() {
+    const box = document.querySelector("#materialArticlesPicker");
+    if (!box) {
         return;
     }
-    const currentVal = select.value;
-    const candidates = state.articles.filter((a) => a.category === "auction" || a.category === "investment");
-    select.innerHTML = '<option value="">不关联具体公告</option>' + candidates.map((a) =>
-        `<option value="${a.id}">[${categoryLabels[a.category] || a.category}] ${escapeHtml(a.title)} (${formatDate(a.published_at)})</option>`
-    ).join("");
-    if (currentVal) {
-        select.value = currentVal;
+    const q = (document.querySelector("#materialArticlesSearch")?.value || "").trim().toLowerCase();
+    const candidates = state.articles.filter((a) => {
+        if (a.category !== "auction" && a.category !== "investment") {
+            return false;
+        }
+        if (q && !a.title.toLowerCase().includes(q)) {
+            return false;
+        }
+        return true;
+    });
+    if (!candidates.length) {
+        box.innerHTML = '<span class="field-note">暂无匹配的拍卖或招商公告。</span>';
+        return;
     }
+    box.innerHTML = candidates.map((a) => `
+        <label class="picker-item">
+            <input type="checkbox" data-mat-article-id="${a.id}" ${state.selectedMaterialArticleIds.has(Number(a.id)) ? "checked" : ""}>
+            <span>[${categoryLabels[a.category] || a.category}] ${escapeHtml(a.title)}（${formatDate(a.published_at)}）</span>
+        </label>
+    `).join("");
+}
+
+function renderArticleMaterialsPicker() {
+    const box = document.querySelector("#articleMaterialsPicker");
+    if (!box) {
+        return;
+    }
+    const q = (document.querySelector("#articleMaterialsSearch")?.value || "").trim().toLowerCase();
+    const candidates = state.materials.filter((m) => {
+        if (q && !`${m.title} ${m.original_name} ${m.project_name}`.toLowerCase().includes(q)) {
+            return false;
+        }
+        return true;
+    });
+    if (!candidates.length) {
+        box.innerHTML = '<span class="field-note">资料库暂无文件，请先在“响应文件管理”上传。</span>';
+        return;
+    }
+    box.innerHTML = candidates.map((m) => `
+        <label class="picker-item">
+            <input type="checkbox" data-art-material-id="${m.id}" ${state.selectedArticleMaterialIds.has(Number(m.id)) ? "checked" : ""}>
+            <span>
+                <strong>${escapeHtml(m.title)}</strong>（${escapeHtml(m.original_name)}）
+                ${m.is_common ? '<em class="status-pill active" style="margin-left:6px;">通用模板·拍卖公告默认包含</em>' : ""}
+                ${m.status !== "published" ? '<em class="status-pill disabled" style="margin-left:6px;">已下架</em>' : ""}
+            </span>
+        </label>
+    `).join("");
 }
 
 function resetMaterialForm() {
     const form = document.querySelector("#materialForm");
     form.reset();
     form.elements.id.value = "";
-    document.querySelector("#materialFormTitle").textContent = "上传响应文件 / 项目材料";
+    document.querySelector("#materialIsCommon").checked = false;
+    state.selectedMaterialArticleIds = new Set();
+    renderMaterialArticlesPicker();
+    document.querySelector("#materialFormTitle").textContent = "上传响应文件 / 模板（支持批量多文件）";
     document.querySelector("#materialCurrentFile").textContent = "";
     showMessage(document.querySelector("#materialMessage"), "");
 }
@@ -954,9 +1019,11 @@ function fillMaterialForm(material) {
     form.elements.project_name.value = material.project_name || "";
     form.elements.category.value = material.category || "响应文件";
     form.elements.status.value = material.status || "published";
-    form.elements.article_id.value = material.article_id ? String(material.article_id) : "";
     form.elements.sort_order.value = material.sort_order || 0;
     form.elements.summary.value = material.summary || "";
+    document.querySelector("#materialIsCommon").checked = Boolean(material.is_common);
+    state.selectedMaterialArticleIds = new Set((material.article_ids || []).map((id) => Number(id)));
+    renderMaterialArticlesPicker();
     document.querySelector("#materialFileInput").value = "";
     document.querySelector("#materialFormTitle").textContent = `编辑资料 #${material.id}`;
     document.querySelector("#materialCurrentFile").textContent = `当前文件：${material.original_name}（${formatFileSize(material.file_size)}）`;
@@ -981,19 +1048,129 @@ function renderMaterialRows() {
         rows.innerHTML = '<tr><td colspan="6">暂无响应文件，请在上方表单上传。</td></tr>';
         return;
     }
-    rows.innerHTML = state.materials.map((item) => `
+    rows.innerHTML = state.materials.map((item) => {
+        const linked = item.linked_articles || [];
+        const linksHtml = linked.map((a) =>
+            `<a href="article.html?id=${a.id}" target="_blank" rel="noopener">${escapeHtml(a.title)}</a>`
+        ).join("<br>");
+        const scopeHtml = [
+            item.is_common ? '<span class="status-pill active">全部拍卖公告通用</span>' : "",
+            linksHtml,
+        ].filter(Boolean).join("<br>") || "-";
+        return `
+            <tr>
+                <td><strong>${escapeHtml(item.title)}</strong>${item.project_name ? `<br><span class="field-note">项目：${escapeHtml(item.project_name)}</span>` : ""}</td>
+                <td>${escapeHtml(item.category)}</td>
+                <td>${escapeHtml(item.original_name)}<br><span class="field-note">${formatFileSize(item.file_size)} · ${escapeHtml(formatDateTime(item.updated_at))}</span></td>
+                <td>${scopeHtml}</td>
+                <td><span class="status-pill ${item.status === "published" ? "active" : "disabled"}">${item.status === "published" ? "已上架" : "已下架"}</span><br><span class="field-note">下载 ${item.download_count || 0} 次</span></td>
+                <td>
+                    <div class="inline-actions">
+                        <button class="admin-btn light sm" type="button" data-edit-material="${item.id}">编辑</button>
+                        <button class="admin-btn light sm" type="button" data-toggle-material="${item.id}" data-next-status="${item.status === "published" ? "archived" : "published"}">${item.status === "published" ? "下架" : "上架"}</button>
+                        <a class="admin-btn light sm" href="/api/materials/${item.id}/download">下载</a>
+                        <button class="admin-btn danger sm" type="button" data-delete-material="${item.id}">删除</button>
+                    </div>
+                </td>
+            </tr>
+        `;
+    }).join("");
+}
+
+function populateSubmissionArticleFilter() {
+    const select = document.querySelector("#submissionArticleFilter");
+    if (!select) {
+        return;
+    }
+    const prev = select.value;
+    const candidates = state.articles.filter((a) => a.category === "auction" || a.category === "investment");
+    select.innerHTML = '<option value="">全部公告 / 项目</option>' + candidates.map((a) =>
+        `<option value="${a.id}">[${categoryLabels[a.category] || a.category}] ${escapeHtml(a.title)} (${formatDate(a.published_at)})</option>`
+    ).join("");
+    if (prev) {
+        select.value = prev;
+    }
+}
+
+function updateSubmissionExportHref() {
+    const btn = document.querySelector("#exportSubmissionsBtn");
+    if (!btn) {
+        return;
+    }
+    const params = new URLSearchParams();
+    const aid = document.querySelector("#submissionArticleFilter").value;
+    const st = document.querySelector("#submissionStatusFilter").value;
+    const q = document.querySelector("#submissionSearch").value.trim();
+    if (aid) {
+        params.set("article_id", aid);
+    }
+    if (st) {
+        params.set("status", st);
+    }
+    if (q) {
+        params.set("q", q);
+    }
+    const qs = params.toString();
+    btn.href = qs ? `/api/admin/submissions/export.zip?${qs}` : "/api/admin/submissions/export.zip";
+}
+
+async function loadSubmissions() {
+    const params = new URLSearchParams();
+    const aid = document.querySelector("#submissionArticleFilter")?.value || "";
+    const st = document.querySelector("#submissionStatusFilter")?.value || "";
+    const q = (document.querySelector("#submissionSearch")?.value || "").trim();
+    if (aid) {
+        params.set("article_id", aid);
+    }
+    if (st) {
+        params.set("status", st);
+    }
+    if (q) {
+        params.set("q", q);
+    }
+    updateSubmissionExportHref();
+    const data = await request(`/api/admin/submissions?${params.toString()}`);
+    state.submissions = data.submissions || [];
+    const counts = data.counts || {};
+    const badge = document.querySelector("#pendingSubmissionsBadge");
+    if (badge) {
+        badge.textContent = String(counts.submitted || 0);
+        badge.classList.toggle("hidden", !counts.submitted);
+    }
+    const summary = document.querySelector("#submissionSummary");
+    if (summary) {
+        summary.innerHTML = `
+            <span>待审阅：${counts.submitted || 0}</span>
+            <span>已合格：${counts.approved || 0}</span>
+            <span>需补充：${counts.rejected || 0}</span>
+        `;
+    }
+    renderSubmissionRows();
+}
+
+function renderSubmissionRows() {
+    const rows = document.querySelector("#submissionRows");
+    if (!rows) {
+        return;
+    }
+    if (!state.submissions.length) {
+        rows.innerHTML = '<tr><td colspan="7">暂无匹配的报名材料。</td></tr>';
+        return;
+    }
+    rows.innerHTML = state.submissions.map((item) => `
         <tr>
-            <td><strong>${escapeHtml(item.title)}</strong>${item.project_name ? `<br><span class="field-note">项目：${escapeHtml(item.project_name)}</span>` : ""}</td>
-            <td>${escapeHtml(item.category)}</td>
-            <td>${escapeHtml(item.original_name)}<br><span class="field-note">${formatFileSize(item.file_size)} · ${escapeHtml(formatDateTime(item.updated_at))}</span></td>
-            <td>${item.article_id ? `<a href="article.html?id=${item.article_id}" target="_blank" rel="noopener">${escapeHtml(item.article_title || `公告 #${item.article_id}`)}</a>` : "-"}</td>
-            <td><span class="status-pill ${item.status === "published" ? "active" : "disabled"}">${item.status === "published" ? "已上架" : "已下架"}</span><br><span class="field-note">下载 ${item.download_count || 0} 次</span></td>
+            <td><strong>${escapeHtml(item.display_name || item.username)}</strong><br><span class="field-note">${escapeHtml(item.company || "-")} · ${escapeHtml(item.phone || item.username)}</span></td>
+            <td>${item.article_id ? `<a href="article.html?id=${item.article_id}" target="_blank" rel="noopener">${escapeHtml(item.article_title || item.project_name || `公告 #${item.article_id}`)}</a>` : escapeHtml(item.project_name || "-")}</td>
+            <td><strong>${escapeHtml(item.original_name)}</strong><br><span class="field-note">${formatFileSize(item.file_size)} · IP ${escapeHtml(item.source_ip || "-")}</span></td>
+            <td class="inquiry-message">${escapeHtml(item.note || "-")}${item.review_note ? `<br><span style="color:#9f2f2f;">反馈：${escapeHtml(item.review_note)}</span>` : ""}</td>
+            <td><span class="status-pill ${item.status === "approved" ? "active" : (item.status === "rejected" ? "rejected" : "pending")}">${submissionStatusLabels[item.status] || item.status}</span></td>
+            <td>${escapeHtml(formatDateTime(item.created_at))}</td>
             <td>
                 <div class="inline-actions">
-                    <button class="admin-btn light sm" type="button" data-edit-material="${item.id}">编辑</button>
-                    <button class="admin-btn light sm" type="button" data-toggle-material="${item.id}" data-next-status="${item.status === "published" ? "archived" : "published"}">${item.status === "published" ? "下架" : "上架"}</button>
-                    <a class="admin-btn light sm" href="/api/materials/${item.id}/download">下载</a>
-                    <button class="admin-btn danger sm" type="button" data-delete-material="${item.id}">删除</button>
+                    <a class="admin-btn light sm" href="/api/submissions/${item.id}/download">下载</a>
+                    ${item.status !== "approved" ? `<button class="admin-btn success sm" type="button" data-approve-sub="${item.id}">合格</button>` : ""}
+                    ${item.status !== "rejected" ? `<button class="admin-btn danger sm" type="button" data-reject-sub="${item.id}">需补充</button>` : ""}
+                    <button class="admin-btn danger sm" type="button" data-delete-sub="${item.id}">删除</button>
                 </div>
             </td>
         </tr>
@@ -1071,6 +1248,41 @@ async function loadDownloadLogs() {
     `).join("");
 }
 
+document.querySelector("#materialArticlesPicker").addEventListener("change", (event) => {
+    const aid = Number(event.target.dataset.matArticleId);
+    if (!aid) {
+        return;
+    }
+    if (event.target.checked) {
+        state.selectedMaterialArticleIds.add(aid);
+    } else {
+        state.selectedMaterialArticleIds.delete(aid);
+    }
+});
+
+document.querySelector("#materialArticlesSearch").addEventListener("input", renderMaterialArticlesPicker);
+document.querySelector("#selectAllArticlesBtn").addEventListener("click", () => {
+    state.articles.filter((a) => a.category === "auction").forEach((a) => state.selectedMaterialArticleIds.add(Number(a.id)));
+    renderMaterialArticlesPicker();
+});
+document.querySelector("#clearAllArticlesBtn").addEventListener("click", () => {
+    state.selectedMaterialArticleIds = new Set();
+    renderMaterialArticlesPicker();
+});
+
+document.querySelector("#articleMaterialsPicker").addEventListener("change", (event) => {
+    const mid = Number(event.target.dataset.artMaterialId);
+    if (!mid) {
+        return;
+    }
+    if (event.target.checked) {
+        state.selectedArticleMaterialIds.add(mid);
+    } else {
+        state.selectedArticleMaterialIds.delete(mid);
+    }
+});
+document.querySelector("#articleMaterialsSearch").addEventListener("input", renderArticleMaterialsPicker);
+
 document.querySelector("#materialForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -1078,31 +1290,36 @@ document.querySelector("#materialForm").addEventListener("submit", async (event)
     const submitBtn = form.querySelector('button[type="submit"]');
     const id = form.elements.id.value;
     const fileInput = document.querySelector("#materialFileInput");
-    const file = fileInput.files[0];
+    const files = Array.from(fileInput.files || []);
+    const titleVal = form.elements.title.value.trim();
 
-    if (!id && !file) {
-        showMessage(message, "请选择要上传的响应文件。", true);
+    if (!id && !files.length) {
+        showMessage(message, "请选择至少一个要上传的响应文件。", true);
         return;
     }
-    if (file && file.size > 20 * 1024 * 1024) {
-        showMessage(message, "单个文件不能超过 20MB。", true);
+    if (id && !titleVal) {
+        showMessage(message, "编辑资料时请填写资料名称。", true);
+        return;
+    }
+    const totalSize = files.reduce((sum, f) => sum + f.size, 0);
+    if (totalSize > 20 * 1024 * 1024) {
+        showMessage(message, "单次上传文件总大小不能超过 20MB，请分批上传。", true);
         return;
     }
 
     const formData = new FormData();
-    formData.append("title", form.elements.title.value.trim());
+    formData.append("title", titleVal);
     formData.append("project_name", form.elements.project_name.value.trim());
     formData.append("category", form.elements.category.value);
     formData.append("status", form.elements.status.value);
-    formData.append("article_id", form.elements.article_id.value);
+    formData.append("is_common", document.querySelector("#materialIsCommon").checked ? "1" : "0");
+    formData.append("article_ids", Array.from(state.selectedMaterialArticleIds).join(","));
     formData.append("sort_order", form.elements.sort_order.value || "0");
     formData.append("summary", form.elements.summary.value.trim());
-    if (file) {
-        formData.append("file", file, file.name);
-    }
+    files.forEach((f) => formData.append("files", f, f.name));
 
     submitBtn.disabled = true;
-    showMessage(message, "正在上传保存，请稍候...");
+    showMessage(message, files.length > 1 ? `正在批量上传 ${files.length} 个文件，请稍候...` : "正在上传保存，请稍候...");
     try {
         const response = await fetch(id ? `/api/admin/materials/${id}` : "/api/admin/materials", {
             method: "POST",
@@ -1114,12 +1331,56 @@ document.querySelector("#materialForm").addEventListener("submit", async (event)
             throw new Error(data.message || "保存失败");
         }
         resetMaterialForm();
-        showMessage(message, "资料已保存，已上架文件会立即在拍卖资料中心可见。");
+        const countText = data.count && data.count > 1 ? `已批量上传 ${data.count} 份资料` : "资料已保存";
+        showMessage(message, `${countText}，已上架文件会立即生效。`);
         await loadMaterials();
     } catch (error) {
         showMessage(message, error.message, true);
     } finally {
         submitBtn.disabled = false;
+    }
+});
+
+document.querySelector("#submissionArticleFilter").addEventListener("change", loadSubmissions);
+document.querySelector("#submissionStatusFilter").addEventListener("change", loadSubmissions);
+document.querySelector("#submissionSearch").addEventListener("input", loadSubmissions);
+document.querySelector("#refreshSubmissionsBtn").addEventListener("click", loadSubmissions);
+
+document.querySelector("#submissionRows").addEventListener("click", async (event) => {
+    const message = document.querySelector("#submissionMessage");
+    const approveId = event.target.dataset.approveSub;
+    const rejectId = event.target.dataset.rejectSub;
+    const deleteId = event.target.dataset.deleteSub;
+    try {
+        if (approveId) {
+            await request(`/api/admin/submissions/${approveId}`, {
+                method: "PUT",
+                body: JSON.stringify({ status: "approved", review_note: "" }),
+            });
+            showMessage(message, "已标记该报名材料为合格。");
+            await loadSubmissions();
+            return;
+        }
+        if (rejectId) {
+            const note = prompt("请输入需补充或修改的意见（会展示给提交人）：", "");
+            if (note === null) {
+                return;
+            }
+            await request(`/api/admin/submissions/${rejectId}`, {
+                method: "PUT",
+                body: JSON.stringify({ status: "rejected", review_note: note.trim() }),
+            });
+            showMessage(message, "已标记为需补充并保存反馈意见。");
+            await loadSubmissions();
+            return;
+        }
+        if (deleteId && confirm("确定删除这条报名材料及服务器文件吗？")) {
+            await request(`/api/admin/submissions/${deleteId}`, { method: "DELETE" });
+            showMessage(message, "报名材料已删除。");
+            await loadSubmissions();
+        }
+    } catch (error) {
+        showMessage(message, error.message, true);
     }
 });
 
