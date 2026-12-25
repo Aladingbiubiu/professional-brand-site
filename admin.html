@@ -487,6 +487,7 @@
                 <button type="button" data-view="articles">内容管理</button>
                 <button type="button" data-view="inquiries">客户需求</button>
                 <button type="button" data-view="materials">响应文件管理</button>
+                <button type="button" data-view="payments">缴费与公告授权<span id="pendingPaymentsBadge" class="nav-badge hidden">0</span></button>
                 <button type="button" data-view="submissions">报名材料管理<span id="pendingSubmissionsBadge" class="nav-badge hidden">0</span></button>
                 <button type="button" data-view="members">人员审核与日志<span id="pendingUsersBadge" class="nav-badge hidden">0</span></button>
                 <button type="button" data-view="editor">新建内容</button>
@@ -606,6 +607,14 @@
                         <option value="专业观察"></option>
                     </datalist>
                     <label>外链<input name="external_url" type="url" placeholder="外部链接可填写"></label>
+                    <label>竞买文件下载权限
+                        <select name="download_access">
+                            <option value="paid">需缴费开通后下载（默认）</option>
+                            <option value="free">登录后免费下载</option>
+                        </select>
+                    </label>
+                    <label>文件费用（元，留空用默认金额）<input name="fee_amount" type="text" placeholder="例如：200"></label>
+                    <label class="full">本公告收款说明（留空则使用全局默认收款信息）<textarea name="fee_note" rows="2" placeholder="可填写本公告专属的对公账号或转账备注要求"></textarea></label>
                     <label class="full">摘要<textarea name="summary" rows="3"></textarea></label>
                     <div class="full rich-editor-wrap">
                         <strong>正文</strong>
@@ -752,6 +761,76 @@
                 </div>
             </section>
 
+            <section id="paymentsPanel" class="hidden">
+                <div class="admin-card">
+                    <h3>默认收款信息配置（所有付费公告通用，单篇公告可单独覆盖）</h3>
+                    <p class="field-note">设置后，用户在需要缴费的拍卖公告下点击“缴费下载竞买文件”时会自动看到这里的金额、账号说明与收款码。后续接入微信/支付宝商户号时，可直接无缝切换为自动回调开通。</p>
+                    <form id="paymentSettingsForm" class="admin-form admin-section-gap">
+                        <label>默认竞买文件费（元）<input name="default_fee_amount" type="text" placeholder="例如：200"></label>
+                        <label>收款二维码图片路径（可选）<input name="payment_qr_image" type="text" placeholder="uploads/qr.jpg"></label>
+                        <label class="full">上传收款二维码图片<input id="paymentQrUpload" type="file" accept="image/*"></label>
+                        <label class="full">默认收款账号与转账说明<textarea name="default_fee_note" rows="3" placeholder="例如：户名：山东众信价格评估拍卖有限公司；开户行：xxx；账号：xxx；转账请备注单位名称与项目名。"></textarea></label>
+                        <div class="admin-actions full">
+                            <button class="admin-btn" type="submit">保存收款配置</button>
+                        </div>
+                    </form>
+                    <p id="paymentSettingsMsg" class="admin-message"></p>
+                </div>
+
+                <div class="admin-section-gap">
+                    <div id="paymentSummary" class="member-summary"></div>
+                    <div class="filter-row">
+                        <select id="paymentArticleFilter" style="min-width:240px;">
+                            <option value="">全部公告</option>
+                        </select>
+                        <select id="paymentStatusFilter">
+                            <option value="">全部缴费状态</option>
+                            <option value="pending">待核销审核</option>
+                            <option value="paid">已确认开通</option>
+                            <option value="rejected">已驳回</option>
+                        </select>
+                        <input id="paymentSearch" type="search" style="min-width:200px;padding:10px 12px;border:1px solid var(--line);" placeholder="搜索单位/姓名/手机号/单号...">
+                        <button id="refreshPaymentsBtn" class="admin-btn light" type="button">刷新</button>
+                    </div>
+                    <table class="article-table">
+                        <thead>
+                            <tr><th>付款人 / 单位</th><th>对应公告</th><th>单号与金额</th><th>付款备注 / 凭证</th><th>状态</th><th>提交时间</th><th>操作</th></tr>
+                        </thead>
+                        <tbody id="paymentRows"></tbody>
+                    </table>
+                    <p id="paymentMessage" class="admin-message"></p>
+                </div>
+
+                <div class="admin-card admin-section-gap">
+                    <h3>已开通公告下载授权名单（支持手动开通 / 撤销）</h3>
+                    <p class="field-note">如果客户直接线下对公转账未上传截图，可在此直接选择“用户 + 对应拍卖公告”手动为其开通该公告的竞买文件下载权限。</p>
+                    <form id="manualGrantForm" class="admin-form admin-section-gap">
+                        <label>选择已通过审核的用户
+                            <select id="grantUserSelect" name="user_id" required>
+                                <option value="">请选择用户</option>
+                            </select>
+                        </label>
+                        <label>选择对应拍卖 / 招商公告
+                            <select id="grantArticleSelect" name="article_id" required>
+                                <option value="">请选择公告</option>
+                            </select>
+                        </label>
+                        <label class="full">备注（可选，如对公转账到账日期）<input name="note" type="text" placeholder="例如：12月25日对公已到账"></label>
+                        <div class="admin-actions full">
+                            <button class="admin-btn" type="submit">手动开通下载权限</button>
+                        </div>
+                    </form>
+                    <p id="grantMessage" class="admin-message"></p>
+
+                    <table class="article-table admin-section-gap">
+                        <thead>
+                            <tr><th>已开通用户 / 单位</th><th>对应公告</th><th>开通方式 / 备注</th><th>开通时间</th><th>操作</th></tr>
+                        </thead>
+                        <tbody id="accessRows"></tbody>
+                    </table>
+                </div>
+            </section>
+
             <section id="submissionsPanel" class="hidden">
                 <div id="submissionSummary" class="member-summary"></div>
                 <div class="filter-row">
@@ -859,6 +938,6 @@
         </main>
     </section>
 
-    <script src="admin.js?v=20261213-auth3"></script>
+    <script src="admin.js?v=20261225-pay"></script>
 </body>
 </html>

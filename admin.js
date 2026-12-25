@@ -25,12 +25,20 @@ const state = {
     articles: [],
     inquiries: [],
     materials: [],
+    payments: [],
+    accessList: [],
     submissions: [],
     members: [],
     downloadLogs: [],
     currentView: "dashboard",
     selectedMaterialArticleIds: new Set(),
     selectedArticleMaterialIds: new Set(),
+};
+
+const paymentStatusLabels = {
+    pending: "待核销",
+    paid: "已开通",
+    rejected: "已驳回",
 };
 
 const submissionStatusLabels = {
@@ -73,6 +81,7 @@ const panels = {
     articles: document.querySelector("#articlesPanel"),
     inquiries: document.querySelector("#inquiriesPanel"),
     materials: document.querySelector("#materialsPanel"),
+    payments: document.querySelector("#paymentsPanel"),
     submissions: document.querySelector("#submissionsPanel"),
     members: document.querySelector("#membersPanel"),
     editor: document.querySelector("#editorPanel"),
@@ -356,9 +365,10 @@ function switchView(view) {
         articles: ["内容管理", "筛选、编辑、发布或下架内容。"],
         inquiries: ["客户需求", "查看官网表单提交，并记录后续联系状态。"],
         materials: ["响应文件管理", "批量上传通用模板与响应文件，支持多选关联公告。"],
+        payments: ["缴费与公告授权", "配置默认收款信息、核销付款凭证并按公告管理已付费用户的下载权限。"],
         submissions: ["报名材料管理", "按拍卖公告或项目审阅、导出竞买人上传的盖章报名材料。"],
         members: ["人员审核与日志", "审核前台注册的拍卖人员账号、开通内部账号并查看下载留痕。"],
-        editor: ["内容编辑", "填写标题、栏目、摘要、正文，并可直接勾选已有响应文件。"],
+        editor: ["内容编辑", "填写标题、栏目、收费设置、正文，并可直接勾选已有响应文件。"],
         settings: ["账号设置", "维护管理员登录密码。"],
     };
     viewTitle.textContent = titles[view][0];
@@ -373,6 +383,12 @@ function switchView(view) {
     if (view === "materials") {
         loadArticles().then(renderMaterialArticlesPicker).catch(() => {});
         loadMaterials();
+    }
+    if (view === "payments") {
+        Promise.all([loadArticles(), loadMembers()]).then(populatePaymentSelectors).catch(() => {});
+        loadPaymentSettings();
+        loadPayments();
+        loadAccessList();
     }
     if (view === "submissions") {
         loadArticles().then(populateSubmissionArticleFilter).catch(() => {});
@@ -400,6 +416,7 @@ async function checkLogin() {
         switchView("dashboard");
         loadMembers().catch(() => {});
         loadSubmissions().catch(() => {});
+        loadPayments().catch(() => {});
     } else {
         window.location.href = `/login?next=${encodeURIComponent("/admin")}`;
     }
@@ -551,6 +568,9 @@ function fillForm(article = null) {
     form.elements.sort_order.value = article?.sort_order || 0;
     form.elements.tag.value = article?.tag || "";
     form.elements.external_url.value = article?.external_url || "";
+    form.elements.download_access.value = article?.download_access || "paid";
+    form.elements.fee_amount.value = article?.fee_amount || "";
+    form.elements.fee_note.value = article?.fee_note || "";
     form.elements.summary.value = article?.summary || "";
     setEditorContent(article?.body || "");
     form.elements.cover_image.value = article?.cover_image || "";
@@ -573,6 +593,9 @@ function formPayload() {
         sort_order: form.elements.sort_order.value,
         tag: form.elements.tag.value,
         external_url: form.elements.external_url.value,
+        download_access: form.elements.download_access.value,
+        fee_amount: form.elements.fee_amount.value,
+        fee_note: form.elements.fee_note.value,
         summary: form.elements.summary.value,
         body: form.elements.body.value,
         cover_image: form.elements.cover_image.value,
@@ -636,7 +659,273 @@ document.querySelectorAll(".admin-nav button").forEach((button) => {
 });
 
 document.querySelector("#categoryFilter").addEventListener("change", () => {
-    updateTagFilterVisibility();
+    function populatePaymentSelectors() {
+    const artFilter = document.querySelector("#paymentArticleFilter");
+    const grantArt = document.querySelector("#grantArticleSelect");
+    const grantUser = document.querySelector("#grantUserSelect");
+    const candidates = state.articles.filter((a) => a.category === "auction" || a.category === "investment");
+    const opts = candidates.map((a) =>
+        `<option value="${a.id}">[${categoryLabels[a.category] || a.category}] ${escapeHtml(a.title)} (${formatDate(a.published_at)})</option>`
+    ).join("");
+    if (artFilter) {
+        const prev = artFilter.value;
+        artFilter.innerHTML = '<option value="">全部公告</option>' + opts;
+        if (prev) {
+            artFilter.value = prev;
+        }
+    }
+    if (grantArt) {
+        const prev = grantArt.value;
+        grantArt.innerHTML = '<option value="">请选择公告</option>' + opts;
+        if (prev) {
+            grantArt.value = prev;
+        }
+    }
+    if (grantUser) {
+        const prev = grantUser.value;
+        const activeMembers = state.members.filter((u) => u.status === "active");
+        grantUser.innerHTML = '<option value="">请选择用户</option>' + activeMembers.map((u) =>
+            `<option value="${u.id}">${escapeHtml(u.display_name || u.username)} · ${escapeHtml(u.company || "-")} (${escapeHtml(u.phone || u.username)})</option>`
+        ).join("");
+        if (prev) {
+            grantUser.value = prev;
+        }
+    }
+}
+
+async function loadPaymentSettings() {
+    const data = await request("/api/admin/payment-settings");
+    const form = document.querySelector("#paymentSettingsForm");
+    if (!form || !data.settings) {
+        return;
+    }
+    form.elements.default_fee_amount.value = data.settings.default_fee_amount || "";
+    form.elements.default_fee_note.value = data.settings.default_fee_note || "";
+    form.elements.payment_qr_image.value = data.settings.payment_qr_image || "";
+}
+
+async function loadPayments() {
+    const params = new URLSearchParams();
+    const aid = document.querySelector("#paymentArticleFilter")?.value || "";
+    const st = document.querySelector("#paymentStatusFilter")?.value || "";
+    const q = (document.querySelector("#paymentSearch")?.value || "").trim();
+    if (aid) {
+        params.set("article_id", aid);
+    }
+    if (st) {
+        params.set("status", st);
+    }
+    if (q) {
+        params.set("q", q);
+    }
+    const data = await request(`/api/admin/payments?${params.toString()}`);
+    state.payments = data.payments || [];
+    const counts = data.counts || {};
+    const badge = document.querySelector("#pendingPaymentsBadge");
+    if (badge) {
+        badge.textContent = String(counts.pending || 0);
+        badge.classList.toggle("hidden", !counts.pending);
+    }
+    const summary = document.querySelector("#paymentSummary");
+    if (summary) {
+        summary.innerHTML = `
+            <span>待核销：${counts.pending || 0}</span>
+            <span>已确认开通：${counts.paid || 0}</span>
+            <span>已驳回：${counts.rejected || 0}</span>
+        `;
+    }
+    renderPaymentRows();
+}
+
+function renderPaymentRows() {
+    const rows = document.querySelector("#paymentRows");
+    if (!rows) {
+        return;
+    }
+    if (!state.payments.length) {
+        rows.innerHTML = '<tr><td colspan="7">暂无缴费凭证记录。</td></tr>';
+        return;
+    }
+    rows.innerHTML = state.payments.map((item) => `
+        <tr>
+            <td><strong>${escapeHtml(item.display_name || item.username)}</strong><br><span class="field-note">${escapeHtml(item.company || "-")} · ${escapeHtml(item.phone || item.username)}</span></td>
+            <td><a href="article.html?id=${item.article_id}" target="_blank" rel="noopener">${escapeHtml(item.article_title || `公告 #${item.article_id}`)}</a></td>
+            <td><code>${escapeHtml(item.order_no)}</code>${item.amount ? `<br><span class="field-note">金额：¥ ${escapeHtml(item.amount)}</span>` : ""}</td>
+            <td class="inquiry-message">
+                ${escapeHtml(item.payer_note || "-")}
+                ${item.receipt_original_name ? `<br><a href="/api/payments/${item.id}/receipt" target="_blank" rel="noopener">查看凭证：${escapeHtml(item.receipt_original_name)}</a>` : ""}
+                ${item.review_note ? `<br><span style="color:#9f2f2f;">审核意见：${escapeHtml(item.review_note)}</span>` : ""}
+            </td>
+            <td><span class="status-pill ${item.status === "paid" ? "active" : (item.status === "rejected" ? "rejected" : "pending")}">${paymentStatusLabels[item.status] || item.status}</span></td>
+            <td>${escapeHtml(formatDateTime(item.created_at))}</td>
+            <td>
+                <div class="inline-actions">
+                    ${item.status !== "paid" ? `<button class="admin-btn success sm" type="button" data-approve-pay="${item.id}">确认收款并开通</button>` : ""}
+                    ${item.status === "pending" ? `<button class="admin-btn danger sm" type="button" data-reject-pay="${item.id}">驳回</button>` : ""}
+                    <button class="admin-btn danger sm" type="button" data-delete-pay="${item.id}">删除</button>
+                </div>
+            </td>
+        </tr>
+    `).join("");
+}
+
+async function loadAccessList() {
+    const params = new URLSearchParams();
+    const aid = document.querySelector("#paymentArticleFilter")?.value || "";
+    const q = (document.querySelector("#paymentSearch")?.value || "").trim();
+    if (aid) {
+        params.set("article_id", aid);
+    }
+    if (q) {
+        params.set("q", q);
+    }
+    const data = await request(`/api/admin/article-access?${params.toString()}`);
+    state.accessList = data.access_list || [];
+    const rows = document.querySelector("#accessRows");
+    if (!rows) {
+        return;
+    }
+    if (!state.accessList.length) {
+        rows.innerHTML = '<tr><td colspan="5">暂无已开通的公告授权记录。</td></tr>';
+        return;
+    }
+    rows.innerHTML = state.accessList.map((item) => `
+        <tr>
+            <td><strong>${escapeHtml(item.display_name || item.username)}</strong><br><span class="field-note">${escapeHtml(item.company || "-")} · ${escapeHtml(item.phone || item.username)}</span></td>
+            <td><a href="article.html?id=${item.article_id}" target="_blank" rel="noopener">${escapeHtml(item.article_title || `公告 #${item.article_id}`)}</a></td>
+            <td><span class="status-pill active">${item.source === "manual" ? "手动开通" : (item.source === "receipt" ? "凭证核销" : item.source)}</span>${item.note ? `<br><span class="field-note">${escapeHtml(item.note)}</span>` : ""}</td>
+            <td>${escapeHtml(formatDateTime(item.created_at))}<br><span class="field-note">操作人：${escapeHtml(item.granted_by || "-")}</span></td>
+            <td><button class="admin-btn danger sm" type="button" data-revoke-access="${item.id}">撤销授权</button></td>
+        </tr>
+    `).join("");
+}
+
+document.querySelector("#paymentSettingsForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const msg = document.querySelector("#paymentSettingsMsg");
+    try {
+        await request("/api/admin/payment-settings", {
+            method: "PUT",
+            body: JSON.stringify({
+                default_fee_amount: form.elements.default_fee_amount.value.trim(),
+                default_fee_note: form.elements.default_fee_note.value.trim(),
+                payment_qr_image: form.elements.payment_qr_image.value.trim(),
+            }),
+        });
+        showMessage(msg, "默认收款配置已保存。");
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    }
+});
+
+document.querySelector("#paymentQrUpload").addEventListener("change", async (event) => {
+    const file = event.target.files[0];
+    if (!file) {
+        return;
+    }
+    const msg = document.querySelector("#paymentSettingsMsg");
+    showMessage(msg, "收款码上传中...");
+    try {
+        const path = await uploadImageFile(file, { maxWidth: 800 });
+        document.querySelector("#paymentSettingsForm").elements.payment_qr_image.value = path;
+        showMessage(msg, `收款码已上传：${path}，请点击“保存收款配置”生效。`);
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    } finally {
+        event.target.value = "";
+    }
+});
+
+document.querySelector("#paymentArticleFilter").addEventListener("change", () => {
+    loadPayments();
+    loadAccessList();
+});
+document.querySelector("#paymentStatusFilter").addEventListener("change", loadPayments);
+document.querySelector("#paymentSearch").addEventListener("input", () => {
+    loadPayments();
+    loadAccessList();
+});
+document.querySelector("#refreshPaymentsBtn").addEventListener("click", () => {
+    loadPayments();
+    loadAccessList();
+});
+
+document.querySelector("#paymentRows").addEventListener("click", async (event) => {
+    const msg = document.querySelector("#paymentMessage");
+    const approveId = event.target.dataset.approvePay;
+    const rejectId = event.target.dataset.rejectPay;
+    const deleteId = event.target.dataset.deletePay;
+    try {
+        if (approveId) {
+            await request(`/api/admin/payments/${approveId}`, {
+                method: "PUT",
+                body: JSON.stringify({ status: "paid", review_note: "" }),
+            });
+            showMessage(msg, "已确认收款，该用户的本公告竞买文件下载权限已立即开通。");
+            await Promise.all([loadPayments(), loadAccessList()]);
+            return;
+        }
+        if (rejectId) {
+            const note = prompt("请输入驳回原因（会展示给提交人）：", "未核对到对应到账记录，请核对后重新上传");
+            if (note === null) {
+                return;
+            }
+            await request(`/api/admin/payments/${rejectId}`, {
+                method: "PUT",
+                body: JSON.stringify({ status: "rejected", review_note: note.trim() }),
+            });
+            showMessage(msg, "已驳回该付款凭证。");
+            await loadPayments();
+            return;
+        }
+        if (deleteId && confirm("确定删除这条缴费记录吗？（已开通的授权请在下方名单撤销）")) {
+            await request(`/api/admin/payments/${deleteId}`, { method: "DELETE" });
+            showMessage(msg, "缴费记录已删除。");
+            await loadPayments();
+        }
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    }
+});
+
+document.querySelector("#manualGrantForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const msg = document.querySelector("#grantMessage");
+    try {
+        await request("/api/admin/article-access", {
+            method: "POST",
+            body: JSON.stringify({
+                user_id: Number(form.elements.user_id.value),
+                article_id: Number(form.elements.article_id.value),
+                note: form.elements.note.value.trim(),
+            }),
+        });
+        form.elements.note.value = "";
+        showMessage(msg, "已为该用户手动开通所选公告的竞买文件下载权限。");
+        await loadAccessList();
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    }
+});
+
+document.querySelector("#accessRows").addEventListener("click", async (event) => {
+    const accessId = event.target.dataset.revokeAccess;
+    if (!accessId || !confirm("确定撤销该用户对此公告的竞买文件下载权限吗？")) {
+        return;
+    }
+    const msg = document.querySelector("#grantMessage");
+    try {
+        await request(`/api/admin/article-access/${accessId}`, { method: "DELETE" });
+        showMessage(msg, "已撤销下载权限。");
+        await loadAccessList();
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    }
+});
+
+updateTagFilterVisibility();
     loadArticles();
 });
 document.querySelector("#tagFilter").addEventListener("change", loadArticles);
@@ -1524,6 +1813,272 @@ document.querySelector("#memberRows").addEventListener("click", async (event) =>
         }
     } catch (error) {
         showMessage(message, error.message, true);
+    }
+});
+
+function populatePaymentSelectors() {
+    const artFilter = document.querySelector("#paymentArticleFilter");
+    const grantArt = document.querySelector("#grantArticleSelect");
+    const grantUser = document.querySelector("#grantUserSelect");
+    const candidates = state.articles.filter((a) => a.category === "auction" || a.category === "investment");
+    const opts = candidates.map((a) =>
+        `<option value="${a.id}">[${categoryLabels[a.category] || a.category}] ${escapeHtml(a.title)} (${formatDate(a.published_at)})</option>`
+    ).join("");
+    if (artFilter) {
+        const prev = artFilter.value;
+        artFilter.innerHTML = '<option value="">全部公告</option>' + opts;
+        if (prev) {
+            artFilter.value = prev;
+        }
+    }
+    if (grantArt) {
+        const prev = grantArt.value;
+        grantArt.innerHTML = '<option value="">请选择公告</option>' + opts;
+        if (prev) {
+            grantArt.value = prev;
+        }
+    }
+    if (grantUser) {
+        const prev = grantUser.value;
+        const activeMembers = state.members.filter((u) => u.status === "active");
+        grantUser.innerHTML = '<option value="">请选择用户</option>' + activeMembers.map((u) =>
+            `<option value="${u.id}">${escapeHtml(u.display_name || u.username)} · ${escapeHtml(u.company || "-")} (${escapeHtml(u.phone || u.username)})</option>`
+        ).join("");
+        if (prev) {
+            grantUser.value = prev;
+        }
+    }
+}
+
+async function loadPaymentSettings() {
+    const data = await request("/api/admin/payment-settings");
+    const form = document.querySelector("#paymentSettingsForm");
+    if (!form || !data.settings) {
+        return;
+    }
+    form.elements.default_fee_amount.value = data.settings.default_fee_amount || "";
+    form.elements.default_fee_note.value = data.settings.default_fee_note || "";
+    form.elements.payment_qr_image.value = data.settings.payment_qr_image || "";
+}
+
+async function loadPayments() {
+    const params = new URLSearchParams();
+    const aid = document.querySelector("#paymentArticleFilter")?.value || "";
+    const st = document.querySelector("#paymentStatusFilter")?.value || "";
+    const q = (document.querySelector("#paymentSearch")?.value || "").trim();
+    if (aid) {
+        params.set("article_id", aid);
+    }
+    if (st) {
+        params.set("status", st);
+    }
+    if (q) {
+        params.set("q", q);
+    }
+    const data = await request(`/api/admin/payments?${params.toString()}`);
+    state.payments = data.payments || [];
+    const counts = data.counts || {};
+    const badge = document.querySelector("#pendingPaymentsBadge");
+    if (badge) {
+        badge.textContent = String(counts.pending || 0);
+        badge.classList.toggle("hidden", !counts.pending);
+    }
+    const summary = document.querySelector("#paymentSummary");
+    if (summary) {
+        summary.innerHTML = `
+            <span>待核销：${counts.pending || 0}</span>
+            <span>已确认开通：${counts.paid || 0}</span>
+            <span>已驳回：${counts.rejected || 0}</span>
+        `;
+    }
+    renderPaymentRows();
+}
+
+function renderPaymentRows() {
+    const rows = document.querySelector("#paymentRows");
+    if (!rows) {
+        return;
+    }
+    if (!state.payments.length) {
+        rows.innerHTML = '<tr><td colspan="7">暂无缴费凭证记录。</td></tr>';
+        return;
+    }
+    rows.innerHTML = state.payments.map((item) => `
+        <tr>
+            <td><strong>${escapeHtml(item.display_name || item.username)}</strong><br><span class="field-note">${escapeHtml(item.company || "-")} · ${escapeHtml(item.phone || item.username)}</span></td>
+            <td><a href="article.html?id=${item.article_id}" target="_blank" rel="noopener">${escapeHtml(item.article_title || `公告 #${item.article_id}`)}</a></td>
+            <td><code>${escapeHtml(item.order_no)}</code>${item.amount ? `<br><span class="field-note">金额：¥ ${escapeHtml(item.amount)}</span>` : ""}</td>
+            <td class="inquiry-message">
+                ${escapeHtml(item.payer_note || "-")}
+                ${item.receipt_original_name ? `<br><a href="/api/payments/${item.id}/receipt" target="_blank" rel="noopener">查看凭证：${escapeHtml(item.receipt_original_name)}</a>` : ""}
+                ${item.review_note ? `<br><span style="color:#9f2f2f;">审核意见：${escapeHtml(item.review_note)}</span>` : ""}
+            </td>
+            <td><span class="status-pill ${item.status === "paid" ? "active" : (item.status === "rejected" ? "rejected" : "pending")}">${paymentStatusLabels[item.status] || item.status}</span></td>
+            <td>${escapeHtml(formatDateTime(item.created_at))}</td>
+            <td>
+                <div class="inline-actions">
+                    ${item.status !== "paid" ? `<button class="admin-btn success sm" type="button" data-approve-pay="${item.id}">确认收款并开通</button>` : ""}
+                    ${item.status === "pending" ? `<button class="admin-btn danger sm" type="button" data-reject-pay="${item.id}">驳回</button>` : ""}
+                    <button class="admin-btn danger sm" type="button" data-delete-pay="${item.id}">删除</button>
+                </div>
+            </td>
+        </tr>
+    `).join("");
+}
+
+async function loadAccessList() {
+    const params = new URLSearchParams();
+    const aid = document.querySelector("#paymentArticleFilter")?.value || "";
+    const q = (document.querySelector("#paymentSearch")?.value || "").trim();
+    if (aid) {
+        params.set("article_id", aid);
+    }
+    if (q) {
+        params.set("q", q);
+    }
+    const data = await request(`/api/admin/article-access?${params.toString()}`);
+    state.accessList = data.access_list || [];
+    const rows = document.querySelector("#accessRows");
+    if (!rows) {
+        return;
+    }
+    if (!state.accessList.length) {
+        rows.innerHTML = '<tr><td colspan="5">暂无已开通的公告授权记录。</td></tr>';
+        return;
+    }
+    rows.innerHTML = state.accessList.map((item) => `
+        <tr>
+            <td><strong>${escapeHtml(item.display_name || item.username)}</strong><br><span class="field-note">${escapeHtml(item.company || "-")} · ${escapeHtml(item.phone || item.username)}</span></td>
+            <td><a href="article.html?id=${item.article_id}" target="_blank" rel="noopener">${escapeHtml(item.article_title || `公告 #${item.article_id}`)}</a></td>
+            <td><span class="status-pill active">${item.source === "manual" ? "手动开通" : (item.source === "receipt" ? "凭证核销" : item.source)}</span>${item.note ? `<br><span class="field-note">${escapeHtml(item.note)}</span>` : ""}</td>
+            <td>${escapeHtml(formatDateTime(item.created_at))}<br><span class="field-note">操作人：${escapeHtml(item.granted_by || "-")}</span></td>
+            <td><button class="admin-btn danger sm" type="button" data-revoke-access="${item.id}">撤销授权</button></td>
+        </tr>
+    `).join("");
+}
+
+document.querySelector("#paymentSettingsForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const msg = document.querySelector("#paymentSettingsMsg");
+    try {
+        await request("/api/admin/payment-settings", {
+            method: "PUT",
+            body: JSON.stringify({
+                default_fee_amount: form.elements.default_fee_amount.value.trim(),
+                default_fee_note: form.elements.default_fee_note.value.trim(),
+                payment_qr_image: form.elements.payment_qr_image.value.trim(),
+            }),
+        });
+        showMessage(msg, "默认收款配置已保存。");
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    }
+});
+
+document.querySelector("#paymentQrUpload").addEventListener("change", async (event) => {
+    const file = event.target.files[0];
+    if (!file) {
+        return;
+    }
+    const msg = document.querySelector("#paymentSettingsMsg");
+    showMessage(msg, "收款码上传中...");
+    try {
+        const path = await uploadImageFile(file, { maxWidth: 800 });
+        document.querySelector("#paymentSettingsForm").elements.payment_qr_image.value = path;
+        showMessage(msg, `收款码已上传：${path}，请点击“保存收款配置”生效。`);
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    } finally {
+        event.target.value = "";
+    }
+});
+
+document.querySelector("#paymentArticleFilter").addEventListener("change", () => {
+    loadPayments();
+    loadAccessList();
+});
+document.querySelector("#paymentStatusFilter").addEventListener("change", loadPayments);
+document.querySelector("#paymentSearch").addEventListener("input", () => {
+    loadPayments();
+    loadAccessList();
+});
+document.querySelector("#refreshPaymentsBtn").addEventListener("click", () => {
+    loadPayments();
+    loadAccessList();
+});
+
+document.querySelector("#paymentRows").addEventListener("click", async (event) => {
+    const msg = document.querySelector("#paymentMessage");
+    const approveId = event.target.dataset.approvePay;
+    const rejectId = event.target.dataset.rejectPay;
+    const deleteId = event.target.dataset.deletePay;
+    try {
+        if (approveId) {
+            await request(`/api/admin/payments/${approveId}`, {
+                method: "PUT",
+                body: JSON.stringify({ status: "paid", review_note: "" }),
+            });
+            showMessage(msg, "已确认收款，该用户的本公告竞买文件下载权限已立即开通。");
+            await Promise.all([loadPayments(), loadAccessList()]);
+            return;
+        }
+        if (rejectId) {
+            const note = prompt("请输入驳回原因（会展示给提交人）：", "未核对到对应到账记录，请核对后重新上传");
+            if (note === null) {
+                return;
+            }
+            await request(`/api/admin/payments/${rejectId}`, {
+                method: "PUT",
+                body: JSON.stringify({ status: "rejected", review_note: note.trim() }),
+            });
+            showMessage(msg, "已驳回该付款凭证。");
+            await loadPayments();
+            return;
+        }
+        if (deleteId && confirm("确定删除这条缴费记录吗？（已开通的授权请在下方名单撤销）")) {
+            await request(`/api/admin/payments/${deleteId}`, { method: "DELETE" });
+            showMessage(msg, "缴费记录已删除。");
+            await loadPayments();
+        }
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    }
+});
+
+document.querySelector("#manualGrantForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const msg = document.querySelector("#grantMessage");
+    try {
+        await request("/api/admin/article-access", {
+            method: "POST",
+            body: JSON.stringify({
+                user_id: Number(form.elements.user_id.value),
+                article_id: Number(form.elements.article_id.value),
+                note: form.elements.note.value.trim(),
+            }),
+        });
+        form.elements.note.value = "";
+        showMessage(msg, "已为该用户手动开通所选公告的竞买文件下载权限。");
+        await loadAccessList();
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    }
+});
+
+document.querySelector("#accessRows").addEventListener("click", async (event) => {
+    const accessId = event.target.dataset.revokeAccess;
+    if (!accessId || !confirm("确定撤销该用户对此公告的竞买文件下载权限吗？")) {
+        return;
+    }
+    const msg = document.querySelector("#grantMessage");
+    try {
+        await request(`/api/admin/article-access/${accessId}`, { method: "DELETE" });
+        showMessage(msg, "已撤销下载权限。");
+        await loadAccessList();
+    } catch (error) {
+        showMessage(msg, error.message, true);
     }
 });
 

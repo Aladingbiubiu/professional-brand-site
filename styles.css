@@ -2786,6 +2786,131 @@ textarea:focus {
     grid-column: 1 / -1;
 }
 
+.pay-guide-box {
+    margin-bottom: 16px;
+    padding: 16px 18px;
+    background: #f6f8fc;
+    border: 1px solid var(--line);
+}
+
+.pay-amount {
+    margin: 0 0 8px;
+    color: var(--navy);
+    font-size: 16px;
+}
+
+.pay-amount strong {
+    color: #b45309;
+    font-size: 20px;
+}
+
+.pay-note {
+    margin: 0;
+    color: var(--ink);
+    font-size: 14px;
+    line-height: 1.7;
+    white-space: pre-wrap;
+}
+
+.pay-qr-wrap {
+    margin-top: 14px;
+    display: inline-grid;
+    gap: 6px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.pay-qr-wrap img {
+    width: 170px;
+    height: 170px;
+    object-fit: contain;
+    background: #fff;
+    border: 1px solid var(--line);
+    padding: 6px;
+}
+
+.pay-latest-status {
+    margin-bottom: 16px;
+    padding: 12px 14px;
+    background: #fafcff;
+    border: 1px solid var(--line);
+    font-size: 14px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+}
+
+.pay-latest-status a {
+    color: var(--navy);
+    font-weight: 700;
+    text-decoration: underline;
+}
+
+.pay-reject-note {
+    flex-basis: 100%;
+    margin: 4px 0 0;
+    color: #9f2f2f;
+    font-size: 13px;
+}
+
+.portal-empty-pay {
+    padding: 40px 26px;
+    text-align: center;
+    background: #fff;
+    border: 1px solid var(--line);
+}
+
+.portal-empty-pay h3 {
+    margin: 0 0 10px;
+    color: var(--navy);
+}
+
+.portal-empty-pay p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1.7;
+}
+
+.unlocked-group {
+    padding: 22px 24px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-top: 3px solid var(--navy);
+}
+
+.unlocked-group-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 14px;
+    padding-bottom: 16px;
+    margin-bottom: 16px;
+    border-bottom: 1px solid var(--line);
+}
+
+.unlocked-group-head h3 {
+    margin: 6px 0 4px;
+    color: var(--navy);
+    font-size: 18px;
+}
+
+.unlocked-group-head h3 a {
+    color: inherit;
+}
+
+.unlocked-group-head small {
+    color: var(--muted);
+}
+
+.unlocked-group-list {
+    display: grid;
+    gap: 12px;
+}
+
 @media (max-width: 980px) {
     .main-nav a.nav-auth-link {
         margin-top: 8px;

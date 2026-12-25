@@ -1,6 +1,9 @@
 const portalState = {
     user: null,
+    isAdmin: false,
     materials: [],
+    unlockedArticles: [],
+    payments: [],
     submissions: [],
     auctionArticles: [],
 };
@@ -9,6 +12,12 @@ const subStatusMap = {
     submitted: "已提交·待审阅",
     approved: "审核合格",
     rejected: "需补充修改",
+};
+
+const payStatusMap = {
+    pending: "待核销审核",
+    paid: "已确认·已开通",
+    rejected: "未通过",
 };
 
 const userNameEl = document.querySelector("#portalUserName");
@@ -25,6 +34,7 @@ const subForm = document.querySelector("#portalSubmissionForm");
 const subMsg = document.querySelector("#portalSubmissionMsg");
 const subArticleSelect = document.querySelector("#submissionArticleSelect");
 const mySubsListEl = document.querySelector("#mySubmissionsList");
+const myPaymentsListEl = document.querySelector("#myPaymentsList");
 
 function esc(value) {
     return String(value || "")
@@ -68,7 +78,7 @@ document.querySelectorAll("[data-portal-tab]").forEach((btn) => {
     btn.addEventListener("click", () => switchPortalTab(btn.dataset.portalTab));
 });
 
-function renderMaterials() {
+function renderAdminMaterials() {
     const keyword = searchInput.value.trim().toLowerCase();
     const category = categorySelect.value;
 
@@ -86,7 +96,7 @@ function renderMaterials() {
         return true;
     });
 
-    materialCountEl.textContent = `共 ${filtered.length} 份可下载材料`;
+    materialCountEl.textContent = `管理员预览 · 共 ${filtered.length} 份已上架材料`;
 
     if (!filtered.length) {
         materialsListEl.innerHTML = '<p class="notice-empty">暂无匹配的响应文件或材料。</p>';
@@ -124,6 +134,122 @@ function renderMaterials() {
     }).join("");
 }
 
+function renderMemberUnlockedMaterials() {
+    const keyword = searchInput.value.trim().toLowerCase();
+    const category = categorySelect.value;
+
+    const groups = portalState.unlockedArticles.map((group) => {
+        const mats = (group.materials || []).filter((m) => {
+            if (category && m.category !== category) {
+                return false;
+            }
+            if (keyword) {
+                const hay = `${group.article_title} ${m.title} ${m.project_name} ${m.original_name} ${m.summary}`.toLowerCase();
+                if (!hay.includes(keyword)) {
+                    return false;
+                }
+            }
+            return true;
+        });
+        return { ...group, materials: mats };
+    }).filter((g) => g.materials.length > 0);
+
+    const totalFiles = groups.reduce((acc, g) => acc + g.materials.length, 0);
+    materialCountEl.textContent = `已开通 ${groups.length} 篇公告 · 共 ${totalFiles} 份文件`;
+
+    if (!portalState.unlockedArticles.length) {
+        materialsListEl.innerHTML = `
+            <div class="portal-empty-pay">
+                <h3>尚未开通任何公告的竞买文件下载权限</h3>
+                <p>所有竞买文件（含竞买人登记表等响应模板）均需针对具体拍卖公告完成缴费并经工作人员确认后方可下载。</p>
+                <div class="portal-user-actions" style="justify-content:center;margin-top:16px;">
+                    <a class="btn primary" href="insights.html?category=auction">前往拍卖公告列表缴费</a>
+                    <button class="btn outline" type="button" id="goMyPaymentsHintBtn">查看我的缴费记录</button>
+                </div>
+            </div>
+        `;
+        const hintBtn = document.querySelector("#goMyPaymentsHintBtn");
+        if (hintBtn) {
+            hintBtn.addEventListener("click", () => switchPortalTab("payments"));
+        }
+        return;
+    }
+
+    if (!groups.length) {
+        materialsListEl.innerHTML = '<p class="notice-empty">当前筛选条件下没有匹配的文件。</p>';
+        return;
+    }
+
+    materialsListEl.innerHTML = groups.map((group) => `
+        <section class="unlocked-group">
+            <header class="unlocked-group-head">
+                <div>
+                    <span class="material-common-tag">${group.download_access === "free" ? "免费开放" : "已缴费开通"}</span>
+                    <h3><a href="article.html?id=${group.article_id}" target="_blank" rel="noopener">${esc(group.article_title)}</a></h3>
+                    <small>公告日期：${esc(group.published_at || "")}</small>
+                </div>
+                <a class="btn primary" href="/api/articles/${group.article_id}/materials.zip">一键打包下载 (ZIP)</a>
+            </header>
+            <div class="unlocked-group-list">
+                ${group.materials.map((item) => `
+                    <article class="material-card">
+                        <div class="material-badge">${esc(fileBadge(item.original_name))}</div>
+                        <div class="material-info">
+                            <div class="material-meta-top">
+                                <span class="material-cat">${esc(item.category)}</span>
+                                <time>更新于 ${esc(formatIsoDate(item.updated_at))}</time>
+                            </div>
+                            <h3>${esc(item.title)}</h3>
+                            <div class="material-file-row">
+                                <span>文件名：${esc(item.original_name)}</span>
+                                <span>大小：${esc(formatBytes(item.file_size))}</span>
+                            </div>
+                        </div>
+                        <div class="material-action">
+                            <a class="btn outline" href="/api/materials/${item.id}/download?article_id=${group.article_id}">单独下载</a>
+                        </div>
+                    </article>
+                `).join("")}
+            </div>
+        </section>
+    `).join("");
+}
+
+function renderMaterials() {
+    if (portalState.isAdmin) {
+        renderAdminMaterials();
+    } else {
+        renderMemberUnlockedMaterials();
+    }
+}
+
+function renderMyPayments() {
+    if (!portalState.payments.length) {
+        myPaymentsListEl.innerHTML = '<p class="notice-empty">暂无缴费记录。请前往具体拍卖公告页缴费并提交付款凭证。</p>';
+        return;
+    }
+    myPaymentsListEl.innerHTML = portalState.payments.map((item) => `
+        <article class="material-card">
+            <div class="material-badge">${item.status === "paid" ? "已开" : (item.status === "rejected" ? "驳回" : "待审")}</div>
+            <div class="material-info">
+                <div class="material-meta-top">
+                    <span class="sub-pill ${item.status === "paid" ? "approved" : (item.status === "rejected" ? "rejected" : "submitted")}">${payStatusMap[item.status] || item.status}</span>
+                    <span>单号：${esc(item.order_no)}</span>
+                    ${item.amount ? `<span class="material-project">金额：¥ ${esc(item.amount)}</span>` : ""}
+                    <time>提交于 ${esc(String(item.created_at || "").replace("T", " ").replace("+00:00", " UTC"))}</time>
+                </div>
+                <h3>${item.article_title ? esc(item.article_title) : `公告 #${item.article_id}`}</h3>
+                ${item.payer_note ? `<p class="material-summary">付款备注：${esc(item.payer_note)}</p>` : ""}
+                ${item.review_note ? `<p class="material-summary" style="color:#9f2f2f;">审核意见：${esc(item.review_note)}</p>` : ""}
+            </div>
+            <div class="material-action" style="display:flex;gap:8px;flex-wrap:wrap;">
+                ${item.receipt_original_name ? `<a class="btn outline" href="/api/payments/${item.id}/receipt" target="_blank" rel="noopener">查看凭证</a>` : ""}
+                <a class="btn primary" href="article.html?id=${item.article_id}">${item.status === "paid" ? "前往下载" : "查看公告"}</a>
+            </div>
+        </article>
+    `).join("");
+}
+
 function renderMySubmissions() {
     if (!portalState.submissions.length) {
         mySubsListEl.innerHTML = '<p class="notice-empty">暂无已提交的报名材料。</p>';
@@ -152,6 +278,16 @@ function renderMySubmissions() {
             </div>
         </article>
     `).join("");
+}
+
+async function loadMyPayments() {
+    const res = await fetch("/api/payments", { credentials: "same-origin" });
+    if (!res.ok) {
+        return;
+    }
+    const data = await res.json();
+    portalState.payments = data.payments || [];
+    renderMyPayments();
 }
 
 async function loadMySubmissions() {
@@ -204,17 +340,26 @@ async function initPortal() {
         materialsListEl.innerHTML = `<p class="notice-empty">${esc(data.message || "资料加载失败")}</p>`;
         return;
     }
+    portalState.isAdmin = Boolean(data.is_admin);
     portalState.materials = data.materials || [];
+    portalState.unlockedArticles = data.unlocked_articles || [];
     renderMaterials();
 
-    await Promise.all([loadAuctionOptions().catch(() => {}), loadMySubmissions().catch(() => {})]);
+    await Promise.all([
+        loadAuctionOptions().catch(() => {}),
+        loadMyPayments().catch(() => {}),
+        loadMySubmissions().catch(() => {}),
+    ]);
     if (window.location.hash === "#upload") {
         switchPortalTab("upload");
+    } else if (window.location.hash === "#payments") {
+        switchPortalTab("payments");
     }
 }
 
 searchInput.addEventListener("input", renderMaterials);
 categorySelect.addEventListener("change", renderMaterials);
+document.querySelector("#refreshMyPaymentsBtn").addEventListener("click", loadMyPayments);
 
 subForm.addEventListener("submit", async (event) => {
     event.preventDefault();

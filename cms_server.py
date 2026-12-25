@@ -26,11 +26,13 @@ DATA_DIR = ROOT / "data"
 UPLOAD_DIR = ROOT / "uploads"
 MATERIALS_DIR = DATA_DIR / "materials"
 SUBMISSIONS_DIR = DATA_DIR / "submissions"
+RECEIPTS_DIR = DATA_DIR / "receipts"
 DB_PATH = DATA_DIR / "content.db"
 SITE_URL = os.environ.get("SITE_URL", "https://zhongxinpm.cn").rstrip("/")
 SESSION_SECONDS = 60 * 60 * 8
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_MATERIAL_BYTES = 20 * 1024 * 1024
+MAX_RECEIPT_BYTES = 10 * 1024 * 1024
 CATEGORIES = {"auction", "industry", "investment", "case", "law", "wechat"}
 INVESTMENT_TAGS = ["房地产", "车辆", "物资设备", "产权", "租赁权", "其他"]
 NOTICE_FALLBACK_IMAGES = {
@@ -51,6 +53,9 @@ MATERIAL_STATUSES = {"published", "archived"}
 MATERIAL_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".rar"}
 SUBMISSION_STATUSES = {"submitted", "approved", "rejected"}
 SUBMISSION_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".rar", ".jpg", ".jpeg", ".png"}
+DOWNLOAD_ACCESS_MODES = {"paid", "free"}
+PAYMENT_STATUSES = {"pending", "paid", "rejected"}
+RECEIPT_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".pdf"}
 INQUIRY_LAST_SUBMISSION: dict[str, datetime] = {}
 REGISTER_LAST_SUBMISSION: dict[str, datetime] = {}
 LOGIN_FAILURES: dict[str, list[datetime]] = {}
@@ -94,6 +99,7 @@ def db() -> sqlite3.Connection:
 
 
 def article_row_to_dict(row: sqlite3.Row) -> dict:
+    keys = row.keys()
     return {
         "id": row["id"],
         "title": row["title"],
@@ -106,6 +112,9 @@ def article_row_to_dict(row: sqlite3.Row) -> dict:
         "status": row["status"],
         "sort_order": row["sort_order"],
         "tag": row["tag"],
+        "download_access": row["download_access"] if "download_access" in keys and row["download_access"] else "paid",
+        "fee_amount": row["fee_amount"] if "fee_amount" in keys and row["fee_amount"] else "",
+        "fee_note": row["fee_note"] if "fee_note" in keys and row["fee_note"] else "",
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -457,6 +466,63 @@ def submission_row_to_dict(row: sqlite3.Row) -> dict:
     }
 
 
+def payment_order_row_to_dict(row: sqlite3.Row) -> dict:
+    keys = row.keys()
+    return {
+        "id": row["id"],
+        "order_no": row["order_no"],
+        "user_id": row["user_id"],
+        "username": row["username"],
+        "display_name": row["display_name"] or "",
+        "company": row["company"] or "",
+        "phone": row["phone"] or "",
+        "article_id": row["article_id"],
+        "article_title": row["article_title"] if "article_title" in keys and row["article_title"] else "",
+        "amount": row["amount"] or "",
+        "channel": row["channel"] or "offline",
+        "payer_note": row["payer_note"] or "",
+        "receipt_original_name": row["receipt_original_name"] or "",
+        "file_size": row["file_size"] or 0,
+        "status": row["status"] or "pending",
+        "review_note": row["review_note"] or "",
+        "reviewed_by": row["reviewed_by"] or "",
+        "source_ip": row["source_ip"] or "",
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "paid_at": row["paid_at"] or "",
+    }
+
+
+def article_access_row_to_dict(row: sqlite3.Row) -> dict:
+    keys = row.keys()
+    return {
+        "id": row["id"],
+        "user_id": row["user_id"],
+        "username": row["username"] if "username" in keys else "",
+        "display_name": row["display_name"] if "display_name" in keys and row["display_name"] else "",
+        "company": row["company"] if "company" in keys and row["company"] else "",
+        "phone": row["phone"] if "phone" in keys and row["phone"] else "",
+        "article_id": row["article_id"],
+        "article_title": row["article_title"] if "article_title" in keys and row["article_title"] else "",
+        "source": row["source"] or "offline",
+        "granted_by": row["granted_by"] or "",
+        "note": row["note"] or "",
+        "created_at": row["created_at"],
+    }
+
+
+def get_payment_settings(conn: sqlite3.Connection) -> dict[str, str]:
+    rows = conn.execute(
+        "select key, value from site_settings where key in ('default_fee_amount', 'default_fee_note', 'payment_qr_image')"
+    ).fetchall()
+    data = {row["key"]: row["value"] for row in rows}
+    return {
+        "default_fee_amount": data.get("default_fee_amount", ""),
+        "default_fee_note": data.get("default_fee_note", "请按公告要求完成竞买文件费用缴纳后，上传付款回单或截图；工作人员核对到账后即可下载本公告竞买文件。"),
+        "payment_qr_image": data.get("payment_qr_image", ""),
+    }
+
+
 def download_log_row_to_dict(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
@@ -485,6 +551,7 @@ def init_db() -> None:
     UPLOAD_DIR.mkdir(exist_ok=True)
     MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
     SUBMISSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    RECEIPTS_DIR.mkdir(parents=True, exist_ok=True)
 
     with db() as conn:
         conn.executescript(
@@ -524,6 +591,9 @@ def init_db() -> None:
                 status text not null default 'draft',
                 sort_order integer not null default 0,
                 tag text not null default '',
+                download_access text not null default 'paid',
+                fee_amount text not null default '',
+                fee_note text not null default '',
                 created_at text not null,
                 updated_at text not null
             );
@@ -585,6 +655,47 @@ def init_db() -> None:
                 updated_at text not null
             );
 
+            create table if not exists site_settings (
+                key text primary key,
+                value text not null default '',
+                updated_at text not null
+            );
+
+            create table if not exists article_access (
+                id integer primary key autoincrement,
+                user_id integer not null,
+                article_id integer not null,
+                source text not null default 'offline',
+                granted_by text not null default '',
+                note text not null default '',
+                created_at text not null,
+                unique(user_id, article_id)
+            );
+
+            create table if not exists payment_orders (
+                id integer primary key autoincrement,
+                order_no text not null unique,
+                user_id integer not null,
+                username text not null,
+                display_name text not null default '',
+                company text not null default '',
+                phone text not null default '',
+                article_id integer not null,
+                amount text not null default '',
+                channel text not null default 'offline',
+                payer_note text not null default '',
+                receipt_original_name text not null default '',
+                receipt_stored_name text not null default '',
+                file_size integer not null default 0,
+                status text not null default 'pending',
+                review_note text not null default '',
+                reviewed_by text not null default '',
+                source_ip text not null default '',
+                created_at text not null,
+                updated_at text not null,
+                paid_at text not null default ''
+            );
+
             create table if not exists download_logs (
                 id integer primary key autoincrement,
                 user_id integer not null,
@@ -619,6 +730,15 @@ def init_db() -> None:
             "materials",
             [
                 ("is_common", "integer not null default 0"),
+            ],
+        )
+        ensure_columns(
+            conn,
+            "articles",
+            [
+                ("download_access", "text not null default 'paid'"),
+                ("fee_amount", "text not null default ''"),
+                ("fee_note", "text not null default ''"),
             ],
         )
         conn.execute(
@@ -753,7 +873,14 @@ class CMSHandler(SimpleHTTPRequestHandler):
             return
         if re.fullmatch(r"/api/materials/\d+/download", parsed.path):
             material_id = int(parsed.path.split("/")[3])
-            self.handle_download_material(material_id)
+            self.handle_download_material(material_id, parsed)
+            return
+        if parsed.path == "/api/payments":
+            self.handle_my_payments(parsed)
+            return
+        if re.fullmatch(r"/api/payments/\d+/receipt", parsed.path):
+            pay_id = int(parsed.path.split("/")[3])
+            self.handle_download_payment_receipt(pay_id)
             return
         if parsed.path == "/api/submissions":
             self.handle_my_submissions(parsed)
@@ -776,6 +903,15 @@ class CMSHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/admin/submissions/export.zip":
             self.handle_admin_export_submissions_zip(parsed)
+            return
+        if parsed.path == "/api/admin/payment-settings":
+            self.handle_admin_get_payment_settings()
+            return
+        if parsed.path == "/api/admin/payments":
+            self.handle_admin_payments(parsed)
+            return
+        if parsed.path == "/api/admin/article-access":
+            self.handle_admin_article_access(parsed)
             return
         if parsed.path == "/api/admin/users":
             self.handle_admin_users(parsed)
@@ -827,6 +963,12 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/admin/users":
             self.handle_admin_create_user()
             return
+        if parsed.path == "/api/admin/article-access":
+            self.handle_admin_grant_article_access()
+            return
+        if parsed.path == "/api/payments":
+            self.handle_submit_payment()
+            return
         if parsed.path == "/api/submissions":
             self.handle_upload_submission()
             return
@@ -852,6 +994,12 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if parsed.path.startswith("/api/admin/submissions/"):
             self.handle_admin_review_submission(self.article_id_from_path(parsed.path))
             return
+        if parsed.path == "/api/admin/payment-settings":
+            self.handle_admin_save_payment_settings()
+            return
+        if parsed.path.startswith("/api/admin/payments/"):
+            self.handle_admin_review_payment(self.article_id_from_path(parsed.path))
+            return
         self.not_found()
 
     def do_DELETE(self) -> None:
@@ -868,6 +1016,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
                 return
             with db() as conn:
                 conn.execute("delete from article_materials where article_id = ?", (article_id,))
+                conn.execute("delete from article_access where article_id = ?", (article_id,))
                 conn.execute("delete from articles where id = ?", (article_id,))
             self.write_json({"ok": True})
             return
@@ -890,6 +1039,12 @@ class CMSHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path.startswith("/api/admin/submissions/"):
             self.handle_admin_delete_submission(self.article_id_from_path(parsed.path))
+            return
+        if parsed.path.startswith("/api/admin/payments/"):
+            self.handle_admin_delete_payment(self.article_id_from_path(parsed.path))
+            return
+        if parsed.path.startswith("/api/admin/article-access/"):
+            self.handle_admin_revoke_article_access(self.article_id_from_path(parsed.path))
             return
         self.not_found()
 
@@ -1436,7 +1591,10 @@ class CMSHandler(SimpleHTTPRequestHandler):
         article_id: int,
         include_archived: bool = False,
     ) -> tuple[sqlite3.Row | None, list[sqlite3.Row]]:
-        article = conn.execute("select id, title, category, status from articles where id = ?", (article_id,)).fetchone()
+        article = conn.execute(
+            "select id, title, category, status, download_access, fee_amount, fee_note from articles where id = ?",
+            (article_id,),
+        ).fetchone()
         if not article:
             return None, []
         status_clause = "" if include_archived else "and m.status = 'published'"
@@ -1466,6 +1624,25 @@ class CMSHandler(SimpleHTTPRequestHandler):
             ).fetchall()
         return article, rows
 
+    def user_has_article_download_access(
+        self,
+        conn: sqlite3.Connection,
+        user: sqlite3.Row | None,
+        article: sqlite3.Row,
+    ) -> bool:
+        if not user:
+            return False
+        if user["role"] in ADMIN_ROLES:
+            return True
+        mode = (article["download_access"] or "paid").strip()
+        if mode == "free":
+            return True
+        found = conn.execute(
+            "select 1 from article_access where user_id = ? and article_id = ? limit 1",
+            (user["id"], article["id"]),
+        ).fetchone()
+        return found is not None
+
     def handle_public_materials(self, parsed) -> None:
         qs = parse_qs(parsed.query)
         article_id_raw = (qs.get("article_id", [""])[0] or "").strip()
@@ -1478,6 +1655,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
             return
 
         with db() as conn:
+            pay_settings = get_payment_settings(conn)
             if article_id_raw:
                 try:
                     article_id = int(article_id_raw)
@@ -1486,44 +1664,120 @@ class CMSHandler(SimpleHTTPRequestHandler):
                     return
                 article, rows = self.fetch_materials_for_article(conn, article_id, include_archived=False)
                 if not article:
-                    self.write_json({"ok": True, "requires_login": user is None, "count": 0, "materials": []})
+                    self.write_json({"ok": True, "requires_login": user is None, "has_access": False, "count": 0, "materials": []})
                     return
-                links = material_links_map(conn, [r["id"] for r in rows])
-                items = [material_row_to_dict(r, linked_articles=links.get(r["id"], [])) for r in rows]
+                has_access = self.user_has_article_download_access(conn, user, article)
+                latest_payment = None
+                if user and not has_access:
+                    p_row = conn.execute(
+                        """
+                        select p.*, a.title as article_title
+                        from payment_orders p
+                        left join articles a on a.id = p.article_id
+                        where p.user_id = ? and p.article_id = ?
+                        order by p.id desc limit 1
+                        """,
+                        (user["id"], article_id),
+                    ).fetchone()
+                    if p_row:
+                        latest_payment = payment_order_row_to_dict(p_row)
+                items = []
+                if has_access:
+                    links = material_links_map(conn, [r["id"] for r in rows])
+                    items = [material_row_to_dict(r, linked_articles=links.get(r["id"], [])) for r in rows]
                 self.write_json({
                     "ok": True,
                     "requires_login": user is None,
-                    "count": len(items),
+                    "download_access": article["download_access"] or "paid",
+                    "has_access": has_access,
+                    "count": len(rows),
                     "article_title": article["title"],
+                    "fee_amount": (article["fee_amount"] or pay_settings["default_fee_amount"]).strip(),
+                    "fee_note": (article["fee_note"] or pay_settings["default_fee_note"]).strip(),
+                    "payment_qr_image": pay_settings["payment_qr_image"],
+                    "latest_payment": latest_payment,
                     "materials": items,
                 })
                 return
 
-            where = ["m.status = 'published'"]
-            values: list[object] = []
-            if category:
-                where.append("m.category = ?")
-                values.append(category)
-            if keyword:
-                like = f"%{keyword}%"
-                where.append("(m.title like ? or m.project_name like ? or m.original_name like ? or m.summary like ?)")
-                values.extend([like, like, like, like])
-            rows = conn.execute(
-                f"""
-                select m.*
-                from materials m
-                where {' and '.join(where)}
-                order by m.is_common desc, m.sort_order desc, datetime(m.updated_at) desc, m.id desc
+            # Portal listing (/materials)
+            if user["role"] in ADMIN_ROLES:
+                where = ["m.status = 'published'"]
+                values: list[object] = []
+                if category:
+                    where.append("m.category = ?")
+                    values.append(category)
+                if keyword:
+                    like = f"%{keyword}%"
+                    where.append("(m.title like ? or m.project_name like ? or m.original_name like ? or m.summary like ?)")
+                    values.extend([like, like, like, like])
+                rows = conn.execute(
+                    f"""
+                    select m.*
+                    from materials m
+                    where {' and '.join(where)}
+                    order by m.is_common desc, m.sort_order desc, datetime(m.updated_at) desc, m.id desc
+                    """,
+                    values,
+                ).fetchall()
+                links = material_links_map(conn, [r["id"] for r in rows])
+                items = [material_row_to_dict(r, linked_articles=links.get(r["id"], [])) for r in rows]
+                self.write_json({
+                    "ok": True,
+                    "is_admin": True,
+                    "requires_login": False,
+                    "count": len(items),
+                    "materials": items,
+                    "unlocked_articles": [],
+                })
+                return
+
+            # Non-admin users: ONLY materials belonging to announcements they have paid for (or explicitly free)
+            unlocked_rows = conn.execute(
+                """
+                select distinct a.id, a.title, a.category, a.published_at, a.download_access, aa.created_at as granted_at
+                from articles a
+                left join article_access aa on aa.article_id = a.id and aa.user_id = ?
+                where a.status = 'published' and (aa.id is not null or a.download_access = 'free')
+                order by date(a.published_at) desc, a.id desc
                 """,
-                values,
+                (user["id"],),
             ).fetchall()
-            links = material_links_map(conn, [r["id"] for r in rows])
-            items = [material_row_to_dict(r, linked_articles=links.get(r["id"], [])) for r in rows]
+            unlocked_articles = []
+            flat_items = []
+            for a_row in unlocked_rows:
+                _, m_rows = self.fetch_materials_for_article(conn, a_row["id"], include_archived=False)
+                if not m_rows:
+                    continue
+                m_items = []
+                for mr in m_rows:
+                    if category and mr["category"] != category:
+                        continue
+                    if keyword:
+                        hay = f"{mr['title']} {mr['project_name']} {mr['original_name']} {mr['summary']} {a_row['title']}".lower()
+                        if keyword.lower() not in hay:
+                            continue
+                    md = material_row_to_dict(mr)
+                    md["access_article_id"] = a_row["id"]
+                    md["access_article_title"] = a_row["title"]
+                    m_items.append(md)
+                    flat_items.append(md)
+                if m_items or (not category and not keyword):
+                    unlocked_articles.append({
+                        "article_id": a_row["id"],
+                        "article_title": a_row["title"],
+                        "published_at": a_row["published_at"],
+                        "download_access": a_row["download_access"] or "paid",
+                        "granted_at": a_row["granted_at"] or "",
+                        "materials": m_items,
+                    })
         self.write_json({
             "ok": True,
-            "requires_login": user is None,
-            "count": len(items),
-            "materials": items,
+            "is_admin": False,
+            "requires_login": False,
+            "count": len(flat_items),
+            "materials": flat_items,
+            "unlocked_articles": unlocked_articles,
         })
 
     def handle_download_article_materials_zip(self, article_id: int) -> None:
@@ -1534,6 +1788,9 @@ class CMSHandler(SimpleHTTPRequestHandler):
             article, rows = self.fetch_materials_for_article(conn, article_id, include_archived=False)
             if not article or not rows:
                 self.error_json(404, "当前公告暂无可下载的响应材料")
+                return
+            if not self.user_has_article_download_access(conn, user, article):
+                self.error_json(403, "您尚未完成本公告的缴费审核，暂无法下载竞买文件")
                 return
 
             buf = io.BytesIO()
@@ -1588,18 +1845,41 @@ class CMSHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(zip_bytes)
 
-    def handle_download_material(self, material_id: int) -> None:
+    def handle_download_material(self, material_id: int, parsed=None) -> None:
         user = self.require_user()
         if not user:
             return
+        qs = parse_qs(parsed.query) if parsed else {}
+        article_id_raw = (qs.get("article_id", [""])[0] or "").strip()
         with db() as conn:
             row = conn.execute("select * from materials where id = ?", (material_id,)).fetchone()
             if not row:
                 self.error_json(404, "资料文件不存在")
                 return
-            if row["status"] != "published" and user["role"] not in ADMIN_ROLES:
+            is_admin = user["role"] in ADMIN_ROLES
+            if row["status"] != "published" and not is_admin:
                 self.error_json(404, "资料文件已下架")
                 return
+            if not is_admin:
+                if not article_id_raw:
+                    self.error_json(403, "请先在对应拍卖公告完成缴费并经确认后再下载竞买文件")
+                    return
+                try:
+                    article_id = int(article_id_raw)
+                except ValueError:
+                    self.error_json(400, "无效公告 ID")
+                    return
+                article, allowed_rows = self.fetch_materials_for_article(conn, article_id, include_archived=False)
+                if not article:
+                    self.error_json(404, "对应公告不存在")
+                    return
+                if not self.user_has_article_download_access(conn, user, article):
+                    self.error_json(403, "您尚未完成本公告的缴费审核，暂无法下载竞买文件")
+                    return
+                allowed_ids = {r["id"] for r in allowed_rows}
+                if material_id not in allowed_ids:
+                    self.error_json(403, "该文件不属于您已付费开通的公告")
+                    return
             file_path = (MATERIALS_DIR / row["stored_name"]).resolve()
             if file_path.parent != MATERIALS_DIR.resolve() or not file_path.is_file():
                 self.error_json(404, "服务器文件缺失，请联系管理员")
@@ -1635,6 +1915,378 @@ class CMSHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def handle_my_payments(self, parsed) -> None:
+        user = self.require_user()
+        if not user:
+            return
+        qs = parse_qs(parsed.query)
+        article_id_raw = (qs.get("article_id", [""])[0] or "").strip()
+        where = ["p.user_id = ?"]
+        values: list[object] = [user["id"]]
+        if article_id_raw:
+            try:
+                where.append("p.article_id = ?")
+                values.append(int(article_id_raw))
+            except ValueError:
+                self.error_json(400, "无效公告 ID")
+                return
+        with db() as conn:
+            rows = conn.execute(
+                f"""
+                select p.*, a.title as article_title
+                from payment_orders p
+                left join articles a on a.id = p.article_id
+                where {' and '.join(where)}
+                order by p.id desc
+                limit 100
+                """,
+                values,
+            ).fetchall()
+        self.write_json({"ok": True, "payments": [payment_order_row_to_dict(r) for r in rows]})
+
+    def handle_submit_payment(self) -> None:
+        user = self.require_user()
+        if not user:
+            return
+        parsed_form = self.parse_multipart(MAX_RECEIPT_BYTES)
+        if parsed_form is None:
+            return
+        fields_multi, files_multi = parsed_form
+
+        def get_field(name: str, default: str = "") -> str:
+            vals = fields_multi.get(name)
+            return vals[-1].strip() if vals else default
+
+        article_id_raw = get_field("article_id")
+        payer_note = get_field("payer_note")
+        try:
+            article_id = int(article_id_raw)
+        except ValueError:
+            self.error_json(400, "请选择对应公告")
+            return
+
+        uploaded_files = [*files_multi.get("receipt", []), *files_multi.get("file", [])]
+        if not uploaded_files:
+            self.error_json(400, "请上传付款回单或转账截图")
+            return
+        orig_name, body = uploaded_files[0]
+        original_name = Path(orig_name).name.strip() or "receipt.jpg"
+        if len(body) > MAX_RECEIPT_BYTES:
+            self.error_json(413, "付款凭证文件不能超过 10MB")
+            return
+        suffix = Path(original_name).suffix.lower() or self.detect_image_suffix(body)
+        if suffix not in RECEIPT_SUFFIXES:
+            self.error_json(400, "付款凭证仅支持 jpg、png、webp、pdf 格式")
+            return
+
+        with db() as conn:
+            article = conn.execute(
+                "select id, title, download_access, fee_amount from articles where id = ? and status = 'published'",
+                (article_id,),
+            ).fetchone()
+            if not article:
+                self.error_json(404, "对应公告不存在")
+                return
+            if self.user_has_article_download_access(conn, user, article):
+                self.error_json(400, "您已拥有本公告的竞买文件下载权限，无需重复缴费")
+                return
+            pay_settings = get_payment_settings(conn)
+            amount = (article["fee_amount"] or pay_settings["default_fee_amount"]).strip()
+            RECEIPTS_DIR.mkdir(parents=True, exist_ok=True)
+            stored_name = f"pay-{datetime.now().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(6)}{suffix}"
+            (RECEIPTS_DIR / stored_name).write_bytes(body)
+            order_no = f"ZX{datetime.now().strftime('%Y%m%d%H%M%S')}{secrets.token_hex(3).upper()}"
+            timestamp = now_iso()
+            cur = conn.execute(
+                """
+                insert into payment_orders
+                (order_no, user_id, username, display_name, company, phone, article_id, amount, channel,
+                 payer_note, receipt_original_name, receipt_stored_name, file_size, status, review_note,
+                 reviewed_by, source_ip, created_at, updated_at, paid_at)
+                values (?, ?, ?, ?, ?, ?, ?, ?, 'offline', ?, ?, ?, ?, 'pending', '', '', ?, ?, ?, '')
+                """,
+                (
+                    order_no,
+                    user["id"],
+                    user["username"],
+                    user["display_name"] or user["username"],
+                    user["company"] or "",
+                    user["phone"] or user["username"],
+                    article_id,
+                    amount,
+                    payer_note,
+                    original_name,
+                    stored_name,
+                    len(body),
+                    self.client_ip(),
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            row = conn.execute(
+                "select p.*, a.title as article_title from payment_orders p left join articles a on a.id = p.article_id where p.id = ?",
+                (cur.lastrowid,),
+            ).fetchone()
+        self.write_json({
+            "ok": True,
+            "message": "付款凭证已提交，管理员核对到账后将为您开通本公告竞买文件下载权限。",
+            "payment": payment_order_row_to_dict(row),
+        })
+
+    def handle_download_payment_receipt(self, pay_id: int) -> None:
+        user = self.require_user()
+        if not user:
+            return
+        with db() as conn:
+            row = conn.execute("select * from payment_orders where id = ?", (pay_id,)).fetchone()
+        if not row or not row["receipt_stored_name"]:
+            self.error_json(404, "付款凭证不存在")
+            return
+        if row["user_id"] != user["id"] and user["role"] not in ADMIN_ROLES:
+            self.error_json(403, "无权查看他人付款凭证")
+            return
+        file_path = (RECEIPTS_DIR / row["receipt_stored_name"]).resolve()
+        if file_path.parent != RECEIPTS_DIR.resolve() or not file_path.is_file():
+            self.error_json(404, "服务器凭证文件缺失")
+            return
+        data = file_path.read_bytes()
+        suffix = Path(row["receipt_original_name"] or row["receipt_stored_name"]).suffix.lower()
+        mime_map = {
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+            ".webp": "image/webp",
+            ".pdf": "application/pdf",
+        }
+        ctype = mime_map.get(suffix, "application/octet-stream")
+        encoded_name = quote(row["receipt_original_name"] or f"receipt-{pay_id}{suffix}", safe="")
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Disposition", f'inline; filename="receipt-{pay_id}{suffix}"; filename*=UTF-8\'\'{encoded_name}')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def handle_admin_get_payment_settings(self) -> None:
+        if not self.require_admin():
+            return
+        with db() as conn:
+            settings = get_payment_settings(conn)
+        self.write_json({"ok": True, "settings": settings})
+
+    def handle_admin_save_payment_settings(self) -> None:
+        if not self.require_admin():
+            return
+        payload = self.read_json()
+        timestamp = now_iso()
+        allowed = ("default_fee_amount", "default_fee_note", "payment_qr_image")
+        with db() as conn:
+            for key in allowed:
+                if key in payload:
+                    val = str(payload.get(key) or "").strip()
+                    conn.execute(
+                        """
+                        insert into site_settings (key, value, updated_at) values (?, ?, ?)
+                        on conflict(key) do update set value = excluded.value, updated_at = excluded.updated_at
+                        """,
+                        (key, val, timestamp),
+                    )
+            settings = get_payment_settings(conn)
+        self.write_json({"ok": True, "settings": settings})
+
+    def handle_admin_payments(self, parsed) -> None:
+        if not self.require_admin():
+            return
+        qs = parse_qs(parsed.query)
+        article_id_raw = (qs.get("article_id", [""])[0] or "").strip()
+        status = (qs.get("status", [""])[0] or "").strip()
+        keyword = (qs.get("q", [""])[0] or "").strip()
+        where: list[str] = []
+        values: list[object] = []
+        if article_id_raw:
+            try:
+                where.append("p.article_id = ?")
+                values.append(int(article_id_raw))
+            except ValueError:
+                pass
+        if status in PAYMENT_STATUSES:
+            where.append("p.status = ?")
+            values.append(status)
+        if keyword:
+            like = f"%{keyword}%"
+            where.append("(p.company like ? or p.display_name like ? or p.phone like ? or p.order_no like ? or p.payer_note like ?)")
+            values.extend([like, like, like, like, like])
+        clause = "where " + " and ".join(where) if where else ""
+        with db() as conn:
+            rows = conn.execute(
+                f"""
+                select p.*, a.title as article_title
+                from payment_orders p
+                left join articles a on a.id = p.article_id
+                {clause}
+                order by case p.status when 'pending' then 0 when 'rejected' then 1 else 2 end, p.id desc
+                limit 300
+                """,
+                values,
+            ).fetchall()
+            counts_rows = conn.execute("select status, count(*) as cnt from payment_orders group by status").fetchall()
+        counts = {r["status"]: r["cnt"] for r in counts_rows}
+        self.write_json({
+            "ok": True,
+            "payments": [payment_order_row_to_dict(r) for r in rows],
+            "counts": {
+                "pending": counts.get("pending", 0),
+                "paid": counts.get("paid", 0),
+                "rejected": counts.get("rejected", 0),
+            },
+        })
+
+    def handle_admin_review_payment(self, pay_id: int | None) -> None:
+        admin = self.require_admin()
+        if not admin:
+            return
+        if not pay_id:
+            self.error_json(400, "无效缴费单 ID")
+            return
+        payload = self.read_json()
+        status = (payload.get("status") or "").strip()
+        review_note = (payload.get("review_note") or "").strip()
+        if status not in PAYMENT_STATUSES:
+            self.error_json(400, "审核状态不正确")
+            return
+        timestamp = now_iso()
+        with db() as conn:
+            order = conn.execute("select * from payment_orders where id = ?", (pay_id,)).fetchone()
+            if not order:
+                self.error_json(404, "缴费记录不存在")
+                return
+            paid_at = timestamp if status == "paid" else ""
+            conn.execute(
+                """
+                update payment_orders set status = ?, review_note = ?, reviewed_by = ?, updated_at = ?, paid_at = ?
+                where id = ?
+                """,
+                (status, review_note, admin["username"], timestamp, paid_at, pay_id),
+            )
+            if status == "paid":
+                conn.execute(
+                    """
+                    insert or ignore into article_access (user_id, article_id, source, granted_by, note, created_at)
+                    values (?, ?, 'receipt', ?, ?, ?)
+                    """,
+                    (order["user_id"], order["article_id"], admin["username"], f"缴费单 {order['order_no']}", timestamp),
+                )
+            row = conn.execute(
+                "select p.*, a.title as article_title from payment_orders p left join articles a on a.id = p.article_id where p.id = ?",
+                (pay_id,),
+            ).fetchone()
+        self.write_json({"ok": True, "payment": payment_order_row_to_dict(row)})
+
+    def handle_admin_delete_payment(self, pay_id: int | None) -> None:
+        if not self.require_admin():
+            return
+        if not pay_id:
+            self.error_json(400, "无效缴费单 ID")
+            return
+        stored_name = ""
+        with db() as conn:
+            row = conn.execute("select receipt_stored_name from payment_orders where id = ?", (pay_id,)).fetchone()
+            if row:
+                stored_name = row["receipt_stored_name"] or ""
+            conn.execute("delete from payment_orders where id = ?", (pay_id,))
+        if stored_name:
+            path = (RECEIPTS_DIR / stored_name).resolve()
+            if path.parent == RECEIPTS_DIR.resolve():
+                path.unlink(missing_ok=True)
+        self.write_json({"ok": True})
+
+    def handle_admin_article_access(self, parsed) -> None:
+        if not self.require_admin():
+            return
+        qs = parse_qs(parsed.query)
+        article_id_raw = (qs.get("article_id", [""])[0] or "").strip()
+        keyword = (qs.get("q", [""])[0] or "").strip()
+        where: list[str] = []
+        values: list[object] = []
+        if article_id_raw:
+            try:
+                where.append("aa.article_id = ?")
+                values.append(int(article_id_raw))
+            except ValueError:
+                pass
+        if keyword:
+            like = f"%{keyword}%"
+            where.append("(u.company like ? or u.display_name like ? or u.phone like ? or a.title like ?)")
+            values.extend([like, like, like, like])
+        clause = "where " + " and ".join(where) if where else ""
+        with db() as conn:
+            rows = conn.execute(
+                f"""
+                select aa.*, u.username, u.display_name, u.company, u.phone, a.title as article_title
+                from article_access aa
+                join users u on u.id = aa.user_id
+                join articles a on a.id = aa.article_id
+                {clause}
+                order by aa.id desc
+                limit 300
+                """,
+                values,
+            ).fetchall()
+        self.write_json({"ok": True, "access_list": [article_access_row_to_dict(r) for r in rows]})
+
+    def handle_admin_grant_article_access(self) -> None:
+        admin = self.require_admin()
+        if not admin:
+            return
+        payload = self.read_json()
+        try:
+            user_id = int(payload.get("user_id") or 0)
+            article_id = int(payload.get("article_id") or 0)
+        except (TypeError, ValueError):
+            self.error_json(400, "请选择有效的用户和公告")
+            return
+        note = (payload.get("note") or "").strip()
+        if not user_id or not article_id:
+            self.error_json(400, "请选择用户和对应公告")
+            return
+        timestamp = now_iso()
+        with db() as conn:
+            u = conn.execute("select id from users where id = ?", (user_id,)).fetchone()
+            a = conn.execute("select id from articles where id = ?", (article_id,)).fetchone()
+            if not u or not a:
+                self.error_json(404, "用户或公告不存在")
+                return
+            conn.execute(
+                """
+                insert into article_access (user_id, article_id, source, granted_by, note, created_at)
+                values (?, ?, 'manual', ?, ?, ?)
+                on conflict(user_id, article_id) do update set note = excluded.note, granted_by = excluded.granted_by
+                """,
+                (user_id, article_id, admin["username"], note or "后台手动开通", timestamp),
+            )
+            row = conn.execute(
+                """
+                select aa.*, u.username, u.display_name, u.company, u.phone, a.title as article_title
+                from article_access aa
+                join users u on u.id = aa.user_id
+                join articles a on a.id = aa.article_id
+                where aa.user_id = ? and aa.article_id = ?
+                """,
+                (user_id, article_id),
+            ).fetchone()
+        self.write_json({"ok": True, "access": article_access_row_to_dict(row)})
+
+    def handle_admin_revoke_article_access(self, access_id: int | None) -> None:
+        if not self.require_admin():
+            return
+        if not access_id:
+            self.error_json(400, "无效授权 ID")
+            return
+        with db() as conn:
+            conn.execute("delete from article_access where id = ?", (access_id,))
+        self.write_json({"ok": True})
 
     def handle_admin_materials(self, parsed) -> None:
         if not self.require_admin():
@@ -2449,7 +3101,8 @@ class CMSHandler(SimpleHTTPRequestHandler):
                     """
                     update articles set
                     title = ?, category = ?, published_at = ?, summary = ?, body = ?, external_url = ?,
-                    cover_image = ?, status = ?, sort_order = ?, tag = ?, updated_at = ?
+                    cover_image = ?, status = ?, sort_order = ?, tag = ?,
+                    download_access = ?, fee_amount = ?, fee_note = ?, updated_at = ?
                     where id = ?
                     """,
                     (*data["values"], timestamp, article_id),
@@ -2458,8 +3111,9 @@ class CMSHandler(SimpleHTTPRequestHandler):
                 cur = conn.execute(
                     """
                     insert into articles
-                    (title, category, published_at, summary, body, external_url, cover_image, status, sort_order, tag, created_at, updated_at)
-                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (title, category, published_at, summary, body, external_url, cover_image, status, sort_order, tag,
+                     download_access, fee_amount, fee_note, created_at, updated_at)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (*data["values"], timestamp, timestamp),
                 )
@@ -2491,11 +3145,21 @@ class CMSHandler(SimpleHTTPRequestHandler):
         external_url = (payload.get("external_url") or "").strip()
         cover_image = (payload.get("cover_image") or "").strip()
         tag = (payload.get("tag") or "").strip()
+        download_access = (payload.get("download_access") or "paid").strip()
+        if download_access not in DOWNLOAD_ACCESS_MODES:
+            download_access = "paid"
+        fee_amount = (payload.get("fee_amount") or "").strip()[:30]
+        fee_note = (payload.get("fee_note") or "").strip()[:500]
         try:
             sort_order = int(payload.get("sort_order") or 0)
         except ValueError:
             sort_order = 0
-        return {"values": (title, category, published_at, summary, body, external_url, cover_image, status, sort_order, tag)}
+        return {
+            "values": (
+                title, category, published_at, summary, body, external_url, cover_image,
+                status, sort_order, tag, download_access, fee_amount, fee_note,
+            )
+        }
 
     def handle_upload(self) -> None:
         if not self.require_admin():

@@ -7,7 +7,7 @@
     <meta name="description" content="山东众信拍卖业务响应文件下载与盖章报名材料上传中心。">
     <meta name="robots" content="noindex,nofollow">
     <link rel="icon" href="assets/logo-original.png?v=20261123" type="image/png">
-    <link rel="stylesheet" href="styles.css?v=20261213-auth3">
+    <link rel="stylesheet" href="styles.css?v=20261225-pay">
 </head>
 <body>
     <header class="site-header">
@@ -71,13 +71,14 @@
                 </section>
 
                 <div class="portal-tabs" role="tablist">
-                    <button class="active" type="button" role="tab" data-portal-tab="download">响应文件与模板下载</button>
+                    <button class="active" type="button" role="tab" data-portal-tab="download">已开通的竞买文件</button>
+                    <button type="button" role="tab" data-portal-tab="payments">我的缴费记录</button>
                     <button type="button" role="tab" data-portal-tab="upload">上传盖章报名材料</button>
                 </div>
 
                 <div id="portalDownloadPanel" data-portal-panel="download">
                     <div class="portal-toolbar">
-                        <input id="materialSearch" type="search" placeholder="搜索项目名称、资料标题或文件名...">
+                        <input id="materialSearch" type="search" placeholder="搜索已开通公告、资料标题或文件名...">
                         <select id="materialCategoryFilter" aria-label="按资料类型筛选">
                             <option value="">全部分类</option>
                             <option value="通用模板">通用模板</option>
@@ -91,7 +92,19 @@
                     </div>
 
                     <div id="materialsList" class="materials-list">
-                        <p class="notice-empty">正在加载已上架响应文件...</p>
+                        <p class="notice-empty">正在加载已开通的竞买文件...</p>
+                    </div>
+                </div>
+
+                <div id="portalPaymentsPanel" class="hidden" data-portal-panel="payments">
+                    <div class="portal-upload-card">
+                        <div class="portal-sub-head">
+                            <h3>我的缴费与开通记录</h3>
+                            <button id="refreshMyPaymentsBtn" class="btn outline" type="button">刷新</button>
+                        </div>
+                        <div id="myPaymentsList" class="materials-list">
+                            <p class="notice-empty">暂无缴费记录。请前往具体拍卖公告页缴费并提交付款凭证。</p>
+                        </div>
                     </div>
                 </div>
 
@@ -163,7 +176,7 @@
         <div class="footer-bottom">© 2026 山东众信价格评估拍卖有限公司 版权所有 | 鲁ICP备2026030121号-1</div>
     </footer>
 
-    <script src="script.js?v=20261213-auth3"></script>
-    <script src="materials.js?v=20261213-auth3"></script>
+    <script src="script.js?v=20261225-pay"></script>
+    <script src="materials.js?v=20261225-pay"></script>
 </body>
 </html>

@@ -799,8 +799,9 @@ async function hydrateArticleMaterials(articleId, article) {
     }
     const data = await response.json();
     const items = data.materials || [];
+    const fileCount = Number(data.count || items.length || 0);
     const isAuction = article && article.category === "auction";
-    if (!items.length && !isAuction) {
+    if (!fileCount && !isAuction) {
         return;
     }
 
@@ -810,7 +811,7 @@ async function hydrateArticleMaterials(articleId, article) {
             <div class="article-materials-bar">
                 <h3>相关响应文件与材料下载</h3>
                 <div class="article-materials-actions">
-                    <a class="btn primary" href="/login?next=${nextUrl}">登录后下载 / 上传报名材料</a>
+                    <a class="btn primary" href="/login?next=${nextUrl}">登录后下载竞买文件</a>
                 </div>
             </div>
         `;
@@ -818,11 +819,117 @@ async function hydrateArticleMaterials(articleId, article) {
         return;
     }
 
+    if (!data.has_access) {
+        const latest = data.latest_payment;
+        const statusBadge = latest
+            ? (latest.status === "pending"
+                ? '<span class="sub-pill submitted">付款凭证审核中</span>'
+                : (latest.status === "rejected" ? '<span class="sub-pill rejected">凭证未通过，请重新提交</span>' : ""))
+            : "";
+        const btnLabel = latest && latest.status === "pending"
+            ? "查看 / 补传付款凭证"
+            : (latest && latest.status === "rejected" ? "重新提交付款凭证" : "缴费下载竞买文件");
+
+        container.innerHTML = `
+            <div class="article-materials-bar">
+                <div>
+                    <h3>相关响应文件与材料下载</h3>
+                    ${statusBadge}
+                </div>
+                <div class="article-materials-actions">
+                    <button id="toggleArticlePayBtn" class="btn primary" type="button">${btnLabel}</button>
+                </div>
+            </div>
+            <div id="articlePayBox" class="article-upload-box${latest ? "" : " hidden"}">
+                <div class="pay-guide-box">
+                    ${data.fee_amount ? `<p class="pay-amount">竞买文件费用：<strong>¥ ${escapeHtml(data.fee_amount)}</strong></p>` : ""}
+                    ${data.fee_note ? `<p class="pay-note">${escapeHtml(data.fee_note)}</p>` : ""}
+                    ${data.payment_qr_image ? `<div class="pay-qr-wrap"><img src="${escapeHtml(data.payment_qr_image)}" alt="收款码"><span>扫码付款后在下方上传凭证</span></div>` : ""}
+                </div>
+                ${latest ? `
+                    <div class="pay-latest-status">
+                        <span>最近提交单号：<strong>${escapeHtml(latest.order_no)}</strong></span>
+                        <span class="sub-pill ${latest.status === "paid" ? "approved" : (latest.status === "rejected" ? "rejected" : "submitted")}">
+                            ${latest.status === "pending" ? "待管理员核对到账" : (latest.status === "rejected" ? "未通过" : "已开通")}
+                        </span>
+                        <a href="/api/payments/${latest.id}/receipt" target="_blank" rel="noopener">查看已传凭证</a>
+                        ${latest.review_note ? `<p class="pay-reject-note">审核说明：${escapeHtml(latest.review_note)}</p>` : ""}
+                    </div>
+                ` : ""}
+                <form id="articlePaymentForm" class="article-upload-form">
+                    <label>
+                        上传付款凭证（转账回单或付款截图，支持 JPG / PNG / PDF，不超过 10MB）
+                        <input name="receipt" type="file" required accept=".jpg,.jpeg,.png,.webp,.pdf">
+                    </label>
+                    <label>
+                        付款备注（建议填写付款单位、转账人或流水号，方便快速核销）
+                        <input name="payer_note" type="text" maxlength="200" placeholder="例如：XX公司对公转账 / 微信转账尾号xxxx">
+                    </label>
+                    <div class="article-materials-actions">
+                        <button class="btn primary" type="submit">提交付款凭证</button>
+                        <button id="cancelArticlePayBtn" class="btn outline" type="button">收起</button>
+                    </div>
+                    <p id="articlePayMsg" class="form-message"></p>
+                </form>
+            </div>
+        `;
+        container.classList.remove("hidden");
+
+        const payBox = container.querySelector("#articlePayBox");
+        const payMsg = container.querySelector("#articlePayMsg");
+        container.querySelector("#toggleArticlePayBtn").addEventListener("click", () => {
+            payBox.classList.toggle("hidden");
+            payMsg.textContent = "";
+        });
+        container.querySelector("#cancelArticlePayBtn").addEventListener("click", () => {
+            payBox.classList.add("hidden");
+        });
+        container.querySelector("#articlePaymentForm").addEventListener("submit", async (event) => {
+            event.preventDefault();
+            const form = event.currentTarget;
+            const file = form.elements.receipt.files[0];
+            if (!file) {
+                payMsg.textContent = "请先选择付款凭证文件。";
+                payMsg.classList.add("error");
+                return;
+            }
+            if (file.size > 10 * 1024 * 1024) {
+                payMsg.textContent = "付款凭证文件不能超过 10MB。";
+                payMsg.classList.add("error");
+                return;
+            }
+            const fd = new FormData();
+            fd.append("article_id", String(articleId));
+            fd.append("payer_note", form.elements.payer_note.value.trim());
+            fd.append("receipt", file, file.name);
+            const btn = form.querySelector('button[type="submit"]');
+            btn.disabled = true;
+            payMsg.textContent = "正在提交付款凭证，请稍候...";
+            payMsg.classList.remove("error");
+            try {
+                const res = await fetch("/api/payments", { method: "POST", credentials: "same-origin", body: fd });
+                const resData = await res.json();
+                if (!res.ok || resData.ok === false) {
+                    throw new Error(resData.message || "提交失败");
+                }
+                form.reset();
+                payMsg.textContent = resData.message || "付款凭证已提交，请等待管理员核对到账后开通。";
+                await hydrateArticleMaterials(articleId, article);
+            } catch (err) {
+                payMsg.textContent = err.message;
+                payMsg.classList.add("error");
+            } finally {
+                btn.disabled = false;
+            }
+        });
+        return;
+    }
+
     container.innerHTML = `
         <div class="article-materials-bar">
             <h3>相关响应文件与材料下载</h3>
             <div class="article-materials-actions">
-                ${items.length ? `<a class="btn primary" href="/api/articles/${encodeURIComponent(articleId)}/materials.zip">一键打包下载 (ZIP)</a>` : ""}
+                ${fileCount ? `<a class="btn primary" href="/api/articles/${encodeURIComponent(articleId)}/materials.zip">一键打包下载 (ZIP)</a>` : ""}
                 <button id="toggleArticleUploadBtn" class="btn outline" type="button">上传盖章报名材料</button>
             </div>
         </div>
