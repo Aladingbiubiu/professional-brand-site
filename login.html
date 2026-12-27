@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>用户登录与注册 | 山东众信价格评估拍卖有限公司</title>
-    <meta name="description" content="山东众信统一登录入口，供拍卖业务人员与竞买人下载响应文件，以及后台管理人员登录维护官网内容。">
+    <meta name="description" content="山东众信统一登录入口，供管理人员与内部人员登录后台，以及参与投标、拍卖等客户注册登录。">
     <meta name="robots" content="noindex,nofollow">
     <link rel="icon" href="assets/logo-original.png?v=20261123" type="image/png">
     <link rel="stylesheet" href="styles.css?v=20261213-auth2">
@@ -56,7 +56,7 @@
                     <div id="authFormsWrap">
                         <div class="auth-tabs" role="tablist" aria-label="登录与注册切换">
                             <button class="active" type="button" role="tab" aria-selected="true" data-auth-tab="login">账号登录</button>
-                            <button type="button" role="tab" aria-selected="false" data-auth-tab="register">用户注册</button>
+                            <button type="button" role="tab" aria-selected="false" data-auth-tab="register">客户注册</button>
                         </div>
 
                         <form id="portalLoginForm" class="auth-form" data-auth-panel="login">
@@ -75,8 +75,8 @@
                         <form id="portalRegisterForm" class="auth-form hidden" data-auth-panel="register" novalidate>
                             <input class="hidden" name="website" type="text" tabindex="-1" autocomplete="off">
                             <label>
-                                单位名称
-                                <input name="company" type="text" required maxlength="120" placeholder="请填写公司、机构或单位全称">
+                                单位名称（个人竞买可填个人姓名）
+                                <input name="company" type="text" required maxlength="120" placeholder="请填写投标/竞买公司全称，个人客户请填姓名">
                             </label>
                             <div class="auth-form-row">
                                 <label>
@@ -88,13 +88,6 @@
                                     <input name="phone" type="tel" required maxlength="11" placeholder="11 位手机号">
                                 </label>
                             </div>
-                            <label>
-                                人员类型
-                                <select name="user_type">
-                                    <option value="external">外部竞买 / 响应方</option>
-                                    <option value="internal">内部 / 合作人员</option>
-                                </select>
-                            </label>
                             <div class="auth-form-row">
                                 <label>
                                     登录密码
@@ -105,8 +98,8 @@
                                     <input name="confirm_password" type="password" required minlength="8" autocomplete="new-password" placeholder="再次输入密码">
                                 </label>
                             </div>
-                            <p class="auth-hint">注册申请经审核通过后即可使用手机号登录。</p>
-                            <button class="btn primary auth-submit" type="submit">提交注册申请</button>
+                            <p class="auth-hint">本入口供参与投标、拍卖等客户注册，审核通过后即可使用手机号登录（内部人员账号由管理人员在后台添加）。</p>
+                            <button class="btn primary auth-submit" type="submit">提交客户注册申请</button>
                             <p id="portalRegisterMsg" class="form-message"></p>
                         </form>
                     </div>
@@ -140,7 +133,7 @@
         <div class="footer-bottom">© 2026 山东众信价格评估拍卖有限公司 版权所有 | 鲁ICP备2026030121号-1</div>
     </footer>
 
-    <script src="script.js?v=20261213-auth"></script>
-    <script src="login.js?v=20261213-auth"></script>
+    <script src="script.js?v=20261227-roles"></script>
+    <script src="login.js?v=20261227-roles"></script>
 </body>
 </html>

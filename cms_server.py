@@ -62,10 +62,14 @@ NOTICE_FALLBACK_IMAGES = {
 }
 STATUSES = {"draft", "published", "archived"}
 INQUIRY_STATUSES = {"new", "contacted", "closed"}
-ADMIN_ROLES = {"super_admin", "admin", "editor"}
-USER_ROLES = {"super_admin", "admin", "editor", "member"}
-USER_TYPES = {"external", "internal"}
+MANAGER_ROLE = "super_admin"
+STAFF_ROLES = {"staff", "editor", "admin"}
+ADMIN_ROLES = {MANAGER_ROLE, *STAFF_ROLES}
+USER_ROLES = {*ADMIN_ROLES, "member"}
+USER_TYPES = {"manager", "internal", "external"}
 USER_STATUSES = {"pending", "active", "rejected", "disabled"}
+MANAGER_USERNAME = "zhongxin"
+DEFAULT_MANAGER_PASSWORD_HASH = "b32b4403139be87be83dcb1372c69e91$7a74e152c4f803f5a12d7023c52049f9532600695f2f0b0a50602d07f64f863c"
 MATERIAL_CATEGORIES = {"通用模板", "响应文件", "竞买须知", "标的清单", "补充材料", "其他材料"}
 MATERIAL_STATUSES = {"published", "archived"}
 MATERIAL_SUFFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".rar"}
@@ -332,17 +336,31 @@ def inquiry_row_to_dict(row: sqlite3.Row) -> dict:
     }
 
 
+def user_category_of_role(role: str) -> str:
+    if role == MANAGER_ROLE:
+        return "manager"
+    if role in STAFF_ROLES:
+        return "internal"
+    return "client"
+
+
 def user_row_to_dict(row: sqlite3.Row) -> dict:
     role = row["role"]
+    category = user_category_of_role(role)
+    is_manager = category == "manager"
+    is_admin = category in {"manager", "internal"}
+    normalized_type = "manager" if is_manager else ("internal" if category == "internal" else "external")
     return {
         "id": row["id"],
         "username": row["username"],
         "role": role,
-        "is_admin": role in ADMIN_ROLES,
+        "user_category": category,
+        "is_manager": is_manager,
+        "is_admin": is_admin,
         "display_name": row["display_name"] or "",
         "company": row["company"] or "",
         "phone": row["phone"] or "",
-        "user_type": row["user_type"] or "external",
+        "user_type": normalized_type,
         "status": row["status"] or "active",
         "review_note": row["review_note"] or "",
         "created_at": row["created_at"],
@@ -990,18 +1008,96 @@ def init_db() -> None:
             """
         )
 
-        admin = conn.execute("select id from users where username = 'admin'").fetchone()
-        if not admin:
-            password = os.environ.get("CMS_ADMIN_PASSWORD", "admin123")
-            timestamp = now_iso()
+        timestamp = now_iso()
+        migrated_row = conn.execute(
+            "select value from site_settings where key = 'manager_zhongxin_migrated_v1'"
+        ).fetchone()
+
+        if not migrated_row:
+            mgr = conn.execute(
+                "select id, display_name, company from users where role = 'super_admin' order by id asc limit 1"
+            ).fetchone()
+            if not mgr:
+                mgr = conn.execute(
+                    "select id, display_name, company from users where username in ('admin', ?) order by id asc limit 1",
+                    (MANAGER_USERNAME,),
+                ).fetchone()
+
+            if mgr:
+                conflict = conn.execute(
+                    "select id from users where username = ? and id != ?",
+                    (MANAGER_USERNAME, mgr["id"]),
+                ).fetchone()
+                if conflict:
+                    conn.execute(
+                        "update users set username = ?, updated_at = ? where id = ?",
+                        (f"{MANAGER_USERNAME}_staff_{conflict['id']}", timestamp, conflict["id"]),
+                    )
+                next_display = (mgr["display_name"] or "").strip()
+                if not next_display or next_display in {"admin", "系统管理员"}:
+                    next_display = MANAGER_USERNAME
+                next_company = (mgr["company"] or "").strip() or "山东众信"
+                conn.execute(
+                    """
+                    update users
+                    set username = ?, password_hash = ?, role = 'super_admin',
+                        display_name = ?, company = ?, user_type = 'manager',
+                        status = 'active', updated_at = ?
+                    where id = ?
+                    """,
+                    (MANAGER_USERNAME, DEFAULT_MANAGER_PASSWORD_HASH, next_display, next_company, timestamp, mgr["id"]),
+                )
+                conn.execute("delete from sessions where user_id = ?", (mgr["id"],))
+                conn.execute(
+                    "update users set role = 'staff', user_type = 'internal', updated_at = ? where role = 'super_admin' and id != ?",
+                    (timestamp, mgr["id"]),
+                )
+            else:
+                env_pw = os.environ.get("CMS_ADMIN_PASSWORD", "").strip()
+                pw_hash = hash_password(env_pw) if env_pw else DEFAULT_MANAGER_PASSWORD_HASH
+                conn.execute(
+                    """
+                    insert into users
+                    (username, password_hash, role, display_name, company, user_type, status, created_at, updated_at)
+                    values (?, ?, 'super_admin', ?, '山东众信', 'manager', 'active', ?, ?)
+                    """,
+                    (MANAGER_USERNAME, pw_hash, MANAGER_USERNAME, timestamp, timestamp),
+                )
+
             conn.execute(
                 """
-                insert into users
-                (username, password_hash, role, display_name, company, user_type, status, created_at, updated_at)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                update users
+                set role = 'staff', user_type = 'internal', updated_at = ?
+                where role != 'super_admin' and (role in ('staff', 'editor', 'admin') or user_type = 'internal')
                 """,
-                ("admin", hash_password(password), "super_admin", "系统管理员", "山东众信", "internal", "active", timestamp, timestamp),
+                (timestamp,),
             )
+            conn.execute(
+                """
+                update users
+                set role = 'member', user_type = 'external', updated_at = ?
+                where role not in ('super_admin', 'staff')
+                """,
+                (timestamp,),
+            )
+            conn.execute(
+                """
+                insert into site_settings (key, value, updated_at) values ('manager_zhongxin_migrated_v1', '1', ?)
+                on conflict(key) do update set value = '1', updated_at = excluded.updated_at
+                """,
+                (timestamp,),
+            )
+        else:
+            mgr = conn.execute("select id from users where role = 'super_admin' limit 1").fetchone()
+            if not mgr:
+                conn.execute(
+                    """
+                    insert into users
+                    (username, password_hash, role, display_name, company, user_type, status, created_at, updated_at)
+                    values (?, ?, 'super_admin', ?, '山东众信', 'manager', 'active', ?, ?)
+                    """,
+                    (MANAGER_USERNAME, DEFAULT_MANAGER_PASSWORD_HASH, MANAGER_USERNAME, timestamp, timestamp),
+                )
 
         count = conn.execute("select count(*) from articles").fetchone()[0]
         if count == 0:
@@ -1430,6 +1526,15 @@ class CMSHandler(SimpleHTTPRequestHandler):
             return None
         return user
 
+    def require_manager(self) -> sqlite3.Row | None:
+        user = self.require_user()
+        if not user:
+            return None
+        if user["role"] != MANAGER_ROLE:
+            self.error_json(403, "仅管理人员可执行此操作")
+            return None
+        return user
+
     def handle_public_articles(self, parsed) -> None:
         qs = parse_qs(parsed.query)
         category = qs.get("category", [""])[0]
@@ -1789,9 +1894,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
         display_name = (payload.get("display_name") or "").strip()
         phone = re.sub(r"\s+", "", (payload.get("phone") or "").strip())
         password = payload.get("password") or ""
-        user_type = (payload.get("user_type") or "external").strip()
-        if user_type not in USER_TYPES:
-            user_type = "external"
+        user_type = "external"
 
         if not company or not display_name or not phone or not password:
             self.error_json(400, "请完整填写单位名称、姓名、手机号和密码")
@@ -1839,7 +1942,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
         REGISTER_LAST_SUBMISSION[source_ip] = now
         self.write_json({
             "ok": True,
-            "message": "注册申请已提交，管理员审核通过后即可使用手机号登录下载响应文件。",
+            "message": "注册申请已提交，工作人员审核通过后即可使用手机号登录参与投标、拍卖业务。",
         })
 
     def handle_logout(self) -> None:
@@ -1862,7 +1965,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
         payload = self.read_json()
         old_password = payload.get("old_password") or ""
         new_password = payload.get("new_password") or ""
-        min_len = 10 if user["role"] in ADMIN_ROLES else 8
+        min_len = 8
         if len(new_password) < min_len or not re.search(r"[A-Za-z]", new_password) or not re.search(r"\d", new_password):
             self.error_json(400, f"新密码至少 {min_len} 位，并同时包含字母和数字")
             return
@@ -3224,12 +3327,51 @@ class CMSHandler(SimpleHTTPRequestHandler):
         self.write_json({"ok": True})
 
     def handle_admin_users(self, parsed) -> None:
+        qs = parse_qs(parsed.query)
+        category = (qs.get("category", ["client"])[0] or "client").strip()
+        status = (qs.get("status", [""])[0] or "").strip()
+
+        if category == "internal":
+            mgr = self.require_manager()
+            if not mgr:
+                return
+            staff_placeholders = ", ".join("?" for _ in STAFF_ROLES)
+            where = [f"role in ({staff_placeholders})"]
+            values: list[object] = list(STAFF_ROLES)
+            if status in {"active", "disabled"}:
+                where.append("status = ?")
+                values.append(status)
+            with db() as conn:
+                rows = conn.execute(
+                    f"""
+                    select * from users
+                    where {' and '.join(where)}
+                    order by case status when 'active' then 0 else 1 end,
+                             datetime(created_at) desc, id desc
+                    """,
+                    values,
+                ).fetchall()
+                counts_rows = conn.execute(
+                    f"select status, count(*) as cnt from users where role in ({staff_placeholders}) group by status",
+                    list(STAFF_ROLES),
+                ).fetchall()
+            counts = {row["status"]: row["cnt"] for row in counts_rows}
+            self.write_json({
+                "ok": True,
+                "manager": user_row_to_dict(mgr),
+                "users": [user_row_to_dict(row) for row in rows],
+                "counts": {
+                    "active": counts.get("active", 0),
+                    "disabled": counts.get("disabled", 0),
+                    "total": sum(counts.values()),
+                },
+            })
+            return
+
         if not self.require_admin():
             return
-        qs = parse_qs(parsed.query)
-        status = (qs.get("status", [""])[0] or "").strip()
-        where = ["role != 'super_admin'"]
-        values: list[object] = []
+        where = ["role = 'member'"]
+        values = []
         if status in USER_STATUSES:
             where.append("status = ?")
             values.append(status)
@@ -3244,7 +3386,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
                 values,
             ).fetchall()
             counts_rows = conn.execute(
-                "select status, count(*) as cnt from users where role != 'super_admin' group by status"
+                "select status, count(*) as cnt from users where role = 'member' group by status"
             ).fetchall()
         counts = {row["status"]: row["cnt"] for row in counts_rows}
         self.write_json({
@@ -3259,38 +3401,83 @@ class CMSHandler(SimpleHTTPRequestHandler):
         })
 
     def handle_admin_create_user(self) -> None:
-        if not self.require_admin():
-            return
         payload = self.read_json()
-        display_name = (payload.get("display_name") or "").strip()
-        company = (payload.get("company") or "").strip()
-        phone = re.sub(r"\s+", "", (payload.get("phone") or "").strip())
-        username = (payload.get("username") or phone).strip()
-        password = payload.get("password") or ""
-        user_type = (payload.get("user_type") or "internal").strip()
-        role = (payload.get("role") or "member").strip()
-        if role not in {"member", "editor"}:
-            role = "member"
-        if user_type not in USER_TYPES:
+        req_category = (payload.get("user_category") or payload.get("category") or "").strip()
+        req_role = (payload.get("role") or "").strip()
+        req_type = (payload.get("user_type") or "").strip()
+
+        if req_category == "manager" or req_role == MANAGER_ROLE or req_type == "manager":
+            self.error_json(403, "管理人员账号唯一，不可新增管理人员")
+            return
+
+        is_internal = (
+            req_category == "internal"
+            or (not req_category and (req_role in STAFF_ROLES or req_type == "internal"))
+        )
+
+        if is_internal:
+            if not self.require_manager():
+                return
+            display_name = (payload.get("display_name") or "").strip()
+            company = (payload.get("company") or "").strip() or "山东众信"
+            phone = re.sub(r"\s+", "", (payload.get("phone") or "").strip())
+            username = (payload.get("username") or phone).strip()
+            password = payload.get("password") or ""
+
+            if not username or not display_name or not password:
+                self.error_json(400, "请填写内部人员登录账号、姓名和初始密码")
+                return
+            if not re.fullmatch(r"[A-Za-z0-9_.\-]{3,32}", username):
+                self.error_json(400, "登录账号需为 3~32 位字母、数字、下划线或手机号")
+                return
+            if username.lower() in {"admin", MANAGER_USERNAME}:
+                self.error_json(409, "该登录账号为系统保留账号，请更换其他账号名称")
+                return
+            if phone and not re.fullmatch(r"1[3-9]\d{9}", phone):
+                self.error_json(400, "请输入正确的 11 位手机号码（或留空）")
+                return
+            if len(password) < 8 or not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
+                self.error_json(400, "初始密码至少 8 位，并同时包含字母和数字")
+                return
+
+            role = "staff"
             user_type = "internal"
-        if not display_name or not company or not username or not password:
-            self.error_json(400, "请填写姓名、单位、账号/手机号和初始密码")
-            return
-        if phone and not re.fullmatch(r"[0-9+\-]{6,20}", phone):
-            self.error_json(400, "手机号格式不正确")
-            return
-        if len(password) < 8 or not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
-            self.error_json(400, "初始密码至少 8 位，并同时包含字母和数字")
-            return
+        else:
+            if not self.require_admin():
+                return
+            display_name = (payload.get("display_name") or "").strip()
+            company = (payload.get("company") or "").strip()
+            phone = re.sub(r"\s+", "", (payload.get("phone") or "").strip())
+            username = (payload.get("username") or phone).strip()
+            password = payload.get("password") or ""
+
+            if not display_name or not company or not phone or not password:
+                self.error_json(400, "请完整填写客户单位名称、姓名、手机号和初始密码")
+                return
+            if not re.fullmatch(r"1[3-9]\d{9}", phone):
+                self.error_json(400, "请输入正确的 11 位手机号码")
+                return
+            if len(password) < 8 or not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
+                self.error_json(400, "初始密码至少 8 位，并同时包含字母和数字")
+                return
+
+            role = "member"
+            user_type = "external"
 
         timestamp = now_iso()
         with db() as conn:
-            existing = conn.execute(
-                "select id from users where username = ? or (phone != '' and phone = ?) limit 1",
-                (username, phone),
-            ).fetchone()
+            if phone:
+                existing = conn.execute(
+                    "select id from users where username in (?, ?) or (phone != '' and phone in (?, ?)) limit 1",
+                    (username, phone, username, phone),
+                ).fetchone()
+            else:
+                existing = conn.execute(
+                    "select id from users where username = ? or (phone != '' and phone = ?) limit 1",
+                    (username, username),
+                ).fetchone()
             if existing:
-                self.error_json(409, "该账号或手机号已存在")
+                self.error_json(409, "该登录账号或手机号已存在")
                 return
             cur = conn.execute(
                 """
@@ -3304,8 +3491,8 @@ class CMSHandler(SimpleHTTPRequestHandler):
         self.write_json({"ok": True, "user": user_row_to_dict(row)})
 
     def handle_admin_update_user(self, user_id: int | None) -> None:
-        admin = self.require_admin()
-        if not admin:
+        actor = self.require_admin()
+        if not actor:
             return
         if not user_id:
             self.error_json(400, "无效用户 ID")
@@ -3316,35 +3503,99 @@ class CMSHandler(SimpleHTTPRequestHandler):
             if not target:
                 self.error_json(404, "用户不存在")
                 return
-            if target["role"] == "super_admin" or target["id"] == admin["id"]:
-                self.error_json(403, "不能在此修改超级管理员或当前登录账号")
+            if target["role"] == MANAGER_ROLE:
+                self.error_json(403, "管理人员账号不可在此修改，如需改密请前往「账号安全」")
+                return
+            if target["id"] == actor["id"]:
+                self.error_json(403, "不能在此修改当前登录账号")
+                return
+
+            target_is_internal = target["role"] in STAFF_ROLES
+            if target_is_internal and actor["role"] != MANAGER_ROLE:
+                self.error_json(403, "仅管理人员可修改或管理内部人员账号")
                 return
 
             new_status = (payload.get("status") or target["status"] or "active").strip()
-            if new_status not in USER_STATUSES:
+            allowed_statuses = {"active", "disabled"} if target_is_internal else USER_STATUSES
+            if new_status not in allowed_statuses:
                 self.error_json(400, "账号状态不正确")
                 return
             review_note = (payload.get("review_note") if "review_note" in payload else (target["review_note"] or "")).strip()
-            user_type = (payload.get("user_type") or target["user_type"] or "external").strip()
-            if user_type not in USER_TYPES:
-                user_type = target["user_type"] or "external"
+
+            display_name = (payload.get("display_name") if "display_name" in payload else (target["display_name"] or "")).strip()
+            if not display_name:
+                display_name = target["display_name"] or ""
+            company = (payload.get("company") if "company" in payload else (target["company"] or "")).strip()
+            if target_is_internal and not company:
+                company = "山东众信"
+
+            username = target["username"]
+            phone = target["phone"] or ""
+            if target_is_internal:
+                if "username" in payload and (payload.get("username") or "").strip():
+                    cand_user = (payload.get("username") or "").strip()
+                    if not re.fullmatch(r"[A-Za-z0-9_.\-]{3,32}", cand_user):
+                        self.error_json(400, "登录账号需为 3~32 位字母、数字、下划线或手机号")
+                        return
+                    if cand_user.lower() in {"admin", MANAGER_USERNAME}:
+                        self.error_json(409, "该登录账号为系统保留账号，请更换其他名称")
+                        return
+                    dup_u = conn.execute(
+                        "select id from users where id != ? and (username = ? or (phone != '' and phone = ?)) limit 1",
+                        (user_id, cand_user, cand_user),
+                    ).fetchone()
+                    if dup_u:
+                        self.error_json(409, "该登录账号已被其他用户使用")
+                        return
+                    username = cand_user
+                if "phone" in payload:
+                    cand_phone = re.sub(r"\s+", "", (payload.get("phone") or "").strip())
+                    if cand_phone and not re.fullmatch(r"1[3-9]\d{9}", cand_phone):
+                        self.error_json(400, "请输入正确的 11 位手机号码（或留空）")
+                        return
+                    if cand_phone:
+                        dup_p = conn.execute(
+                            "select id from users where id != ? and (username = ? or (phone != '' and phone = ?)) limit 1",
+                            (user_id, cand_phone, cand_phone),
+                        ).fetchone()
+                        if dup_p:
+                            self.error_json(409, "该手机号已被其他用户使用")
+                            return
+                    phone = cand_phone
 
             password_hash = target["password_hash"]
             reset_password = (payload.get("new_password") or "").strip()
-            should_revoke_sessions = new_status != "active"
+            should_revoke_sessions = new_status != "active" or username != target["username"]
             if reset_password:
                 if len(reset_password) < 8 or not re.search(r"[A-Za-z]", reset_password) or not re.search(r"\d", reset_password):
-                    self.error_json(400, "重置密码至少 8 位，并同时包含字母和数字")
+                    self.error_json(400, "密码至少 8 位，并同时包含字母和数字")
                     return
                 password_hash = hash_password(reset_password)
                 should_revoke_sessions = True
 
+            norm_role = "staff" if target_is_internal else "member"
+            norm_type = "internal" if target_is_internal else "external"
             conn.execute(
                 """
-                update users set status = ?, review_note = ?, user_type = ?, password_hash = ?, updated_at = ?
+                update users
+                set username = ?, display_name = ?, company = ?, phone = ?,
+                    role = ?, user_type = ?, status = ?, review_note = ?,
+                    password_hash = ?, updated_at = ?
                 where id = ?
                 """,
-                (new_status, review_note, user_type, password_hash, now_iso(), user_id),
+                (
+                    username,
+                    display_name,
+                    company,
+                    phone,
+                    norm_role,
+                    norm_type,
+                    new_status,
+                    review_note,
+                    password_hash,
+                    now_iso(),
+                    user_id,
+                ),
             )
             if should_revoke_sessions:
                 conn.execute("delete from sessions where user_id = ?", (user_id,))
@@ -3352,8 +3603,8 @@ class CMSHandler(SimpleHTTPRequestHandler):
         self.write_json({"ok": True, "user": user_row_to_dict(row)})
 
     def handle_admin_delete_user(self, user_id: int | None) -> None:
-        admin = self.require_admin()
-        if not admin:
+        actor = self.require_admin()
+        if not actor:
             return
         if not user_id:
             self.error_json(400, "无效用户 ID")
@@ -3363,8 +3614,14 @@ class CMSHandler(SimpleHTTPRequestHandler):
             if not target:
                 self.error_json(404, "用户不存在")
                 return
-            if target["role"] == "super_admin" or target["id"] == admin["id"]:
-                self.error_json(403, "不能删除超级管理员或当前登录账号")
+            if target["role"] == MANAGER_ROLE:
+                self.error_json(403, "管理人员账号不可删除")
+                return
+            if target["id"] == actor["id"]:
+                self.error_json(403, "不能删除当前登录账号")
+                return
+            if target["role"] in STAFF_ROLES and actor["role"] != MANAGER_ROLE:
+                self.error_json(403, "仅管理人员可删除内部人员账号")
                 return
             conn.execute("delete from sessions where user_id = ?", (user_id,))
             conn.execute("delete from users where id = ?", (user_id,))
@@ -4164,7 +4421,7 @@ def main() -> None:
     os.chdir(ROOT)
     httpd = ThreadingHTTPServer(("127.0.0.1", port), CMSHandler)
     print(f"Zhongxin CMS running at http://127.0.0.1:{port}")
-    print("Default admin: admin / admin123 (set CMS_ADMIN_PASSWORD before first run to change it)")
+    print(f"Sole manager account: {MANAGER_USERNAME} (add internal staff via /admin)")
     print("Production note: change the password, back up data/content.db and uploads/, and run behind HTTPS/reverse proxy.")
     httpd.serve_forever()
 

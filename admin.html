@@ -1060,9 +1060,9 @@
 <body>
     <section id="loginView" class="login-card admin-card hidden">
         <h1>综合管理后台</h1>
-        <p>请输入管理员账号密码。拍卖人员请前往 <a href="/login">统一登录 / 注册页</a>。</p>
+        <p>请输入管理人员或内部人员账号密码。投标、拍卖客户请前往 <a href="/login">统一登录 / 注册页</a>。</p>
         <form id="loginForm" class="login-form">
-            <label>账号<input name="username" type="text" value="admin" required></label>
+            <label>账号<input name="username" type="text" placeholder="请输入管理人员或内部人员账号" required></label>
             <label>密码<input name="password" type="password" required></label>
             <button class="admin-btn" type="submit">登录</button>
             <p id="loginMessage" class="admin-message"></p>
@@ -1121,7 +1121,7 @@
                             <span id="pendingSubmissionsBadge" class="nav-badge hidden">0</span>
                         </button>
                         <button class="nav-item-btn" type="button" data-view="members">
-                            <span>竞买人员与日志</span>
+                            <span>投标/拍卖客户</span>
                             <span id="pendingUsersBadge" class="nav-badge hidden">0</span>
                         </button>
                     </div>
@@ -1146,12 +1146,15 @@
 
                 <div class="nav-group" data-nav-group="system">
                     <button class="nav-group-toggle" type="button" data-toggle-group="system">
-                        <span>系统设置</span>
+                        <span>人员与系统</span>
                         <span class="nav-group-meta">
                             <span class="nav-group-arrow">▾</span>
                         </span>
                     </button>
                     <div class="nav-group-items">
+                        <button id="navStaffBtn" class="nav-item-btn hidden" type="button" data-view="staff">
+                            <span>内部人员管理</span>
+                        </button>
                         <button class="nav-item-btn" type="button" data-view="settings">
                             <span>账号安全</span>
                         </button>
@@ -1187,9 +1190,9 @@
                         <span class="dash-stat-link">前往审阅盖章件 →</span>
                     </button>
                     <button class="dash-stat-card" type="button" data-dash-goto="members" id="dashCardMembers">
-                        <span class="dash-stat-label">待审核注册人员</span>
+                        <span class="dash-stat-label">待审核注册客户</span>
                         <span class="dash-stat-num" id="dashPendingMembers">0</span>
-                        <span class="dash-stat-link">前往审核账号 →</span>
+                        <span class="dash-stat-link">前往审核客户 →</span>
                     </button>
                     <button class="dash-stat-card" type="button" data-dash-goto="inquiries" id="dashCardInquiries">
                         <span class="dash-stat-label">待跟进客户需求</span>
@@ -1556,36 +1559,36 @@
                 <p id="submissionMessage" class="admin-message"></p>
             </section>
 
-            <!-- 7. 竞买人员与日志（页内二级 Tab 拆开人员审核与下载日志，新增账号改为弹窗） -->
+            <!-- 7. 投标/拍卖客户与下载日志 -->
             <section id="membersPanel" class="hidden">
                 <div class="sub-tabs" role="tablist">
-                    <button class="sub-tab-btn active" type="button" data-member-tab="users">注册人员审核与管理</button>
+                    <button class="sub-tab-btn active" type="button" data-member-tab="users">客户注册审核与管理</button>
                     <button class="sub-tab-btn" type="button" data-member-tab="logs">文件下载留痕日志</button>
                 </div>
 
-                <!-- Tab 1: 注册人员 -->
+                <!-- Tab 1: 投标/拍卖客户 -->
                 <div id="memberTabUsers">
                     <div id="memberSummary" class="member-summary"></div>
                     <div class="toolbar-row">
                         <div class="toolbar-filters">
                             <select id="memberStatusFilter">
-                                <option value="">全部账号状态</option>
+                                <option value="">全部客户状态</option>
                                 <option value="pending">待审核</option>
                                 <option value="active">已通过</option>
                                 <option value="rejected">已驳回</option>
                                 <option value="disabled">已停用</option>
                             </select>
-                            <input id="memberKeywordSearch" type="search" placeholder="搜索姓名 / 单位 / 手机号...">
+                            <input id="memberKeywordSearch" type="search" placeholder="搜索客户姓名 / 单位 / 手机号...">
                             <button id="refreshMembersBtn" class="admin-btn light" type="button">刷新</button>
                         </div>
                         <div class="toolbar-actions">
-                            <button id="openCreateMemberModalBtn" class="admin-btn" type="button">+ 直接新增人员账号</button>
+                            <button id="openCreateMemberModalBtn" class="admin-btn" type="button">+ 直接新增客户账号</button>
                         </div>
                     </div>
                     <p id="memberMessage" class="admin-message" style="margin: 0 0 10px;"></p>
                     <table class="article-table">
                         <thead>
-                            <tr><th>姓名与单位</th><th>账号 / 手机</th><th>类型与角色</th><th>状态与备注</th><th>注册时间</th><th>操作</th></tr>
+                            <tr><th>客户姓名与单位</th><th>手机号（登录账号）</th><th>人员类别</th><th>状态与审核备注</th><th>注册时间</th><th>操作</th></tr>
                         </thead>
                         <tbody id="memberRows"></tbody>
                     </table>
@@ -1903,15 +1906,56 @@
                 </div>
             </section>
 
-            <!-- 10. 账号安全设置 -->
+            <!-- 10a. 内部人员管理（仅第一类管理人员可见） -->
+            <section id="staffPanel" class="hidden">
+                <div class="admin-card" style="margin-bottom: 18px; border-left: 4px solid var(--gold);">
+                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;">
+                        <div>
+                            <h3 style="margin:0 0 6px;color:var(--navy);font-size:16px;">系统三类人员权限说明</h3>
+                            <p class="field-note" style="margin:0;font-size:13px;line-height:1.75;">
+                                <strong>第一类：管理人员（唯一账号 <code id="soleManagerName" style="color:var(--navy);font-weight:700;">zhongxin</code>）</strong> — 系统固定唯一管理员，不可新增或删除；拥有全部业务与内部人员管理权限。<br>
+                                <strong>第二类：内部人员</strong> — 由管理人员在本页面添加与维护，登录后可进入后台处理日常业务（不含内部人员管理）。<br>
+                                <strong>第三类：投标/拍卖客户</strong> — 参与投标、拍卖等外部客户，支持前台注册后审核或由后台在「投标/拍卖客户」页面管理。
+                            </p>
+                        </div>
+                        <button class="admin-btn light sm" type="button" data-dash-goto="settings">修改管理人员密码 →</button>
+                    </div>
+                </div>
+
+                <div id="staffSummary" class="member-summary"></div>
+                <div class="toolbar-row">
+                    <div class="toolbar-filters">
+                        <select id="staffStatusFilter">
+                            <option value="">全部状态</option>
+                            <option value="active">正常启用</option>
+                            <option value="disabled">已停用</option>
+                        </select>
+                        <input id="staffKeywordSearch" type="search" placeholder="搜索内部人员姓名 / 登录账号 / 手机号 / 部门...">
+                        <button id="refreshStaffBtn" class="admin-btn light" type="button">刷新</button>
+                    </div>
+                    <div class="toolbar-actions">
+                        <button id="openCreateStaffModalBtn" class="admin-btn" type="button">+ 添加内部人员</button>
+                    </div>
+                </div>
+                <p id="staffMessage" class="admin-message" style="margin: 0 0 10px;"></p>
+                <table class="article-table">
+                    <thead>
+                        <tr><th>姓名 / 部门单位</th><th>登录账号</th><th>联系电话</th><th>人员类别</th><th>状态</th><th>创建时间</th><th>操作</th></tr>
+                    </thead>
+                    <tbody id="staffRows"></tbody>
+                </table>
+            </section>
+
+            <!-- 10b. 账号安全设置 -->
             <section id="settingsPanel" class="admin-card hidden">
                 <h3 style="margin-top:0;">账号安全</h3>
-                <p class="field-note">修改当前管理员账号的登录密码。更新成功后，其他设备上的后台登录将自动退出。</p>
+                <p id="currentAccountBanner" class="field-note" style="color:var(--navy);font-weight:700;margin-bottom:6px;"></p>
+                <p class="field-note">修改当前登录账号的密码。更新成功后，其他设备上的后台登录将自动退出。</p>
                 <form id="passwordForm" class="password-form admin-section-gap">
                     <label>当前密码<input name="old_password" type="password" required autocomplete="current-password"></label>
-                    <label>新密码<input name="new_password" type="password" required minlength="10" autocomplete="new-password" aria-describedby="passwordRequirements"></label>
-                    <label class="full">确认新密码<input name="confirm_password" type="password" required minlength="10" autocomplete="new-password"></label>
-                    <p id="passwordRequirements" class="field-note full">新密码至少 10 位，并同时包含字母和数字。</p>
+                    <label>新密码<input name="new_password" type="password" required minlength="8" autocomplete="new-password" aria-describedby="passwordRequirements"></label>
+                    <label class="full">确认新密码<input name="confirm_password" type="password" required minlength="8" autocomplete="new-password"></label>
+                    <p id="passwordRequirements" class="field-note full">新密码至少 8 位，并同时包含字母和数字。</p>
                     <div class="admin-actions full">
                         <button class="admin-btn" type="submit">更新密码</button>
                     </div>
@@ -2010,36 +2054,52 @@
         </div>
     </div>
 
-    <!-- 弹窗 3：直接新增人员账号 -->
+    <!-- 弹窗 3：直接新增投标/拍卖客户账号 -->
     <div id="createMemberModal" class="admin-modal hidden" role="dialog" aria-modal="true">
         <div class="admin-modal-dialog narrow">
             <div class="admin-modal-head">
-                <h3>直接开通人员账号（免审核生效）</h3>
+                <h3>直接新增客户账号（免审核生效）</h3>
                 <button class="modal-close-btn" type="button" data-close-modal="createMemberModal" aria-label="关闭">×</button>
             </div>
+            <p class="field-note" style="margin:0 0 14px;">适用于代参与投标、拍卖的外部客户直接开通账号，创建后客户可直接使用手机号登录。</p>
             <form id="createMemberForm" class="admin-form">
-                <label class="full">单位名称<input name="company" type="text" required placeholder="例如：山东众信价格评估拍卖有限公司"></label>
-                <label>姓名<input name="display_name" type="text" required placeholder="真实姓名"></label>
-                <label>手机号（登录账号）<input name="phone" type="tel" required placeholder="11 位手机号"></label>
+                <label class="full">客户单位名称（个人竞买可填姓名）<input name="company" type="text" required placeholder="例如：XX商贸有限公司 或 个人姓名"></label>
+                <label>联系人姓名<input name="display_name" type="text" required placeholder="真实姓名"></label>
+                <label>手机号（登录账号）<input name="phone" type="tel" required maxlength="11" placeholder="11 位手机号"></label>
                 <label class="full">初始密码<input name="password" type="text" required minlength="8" placeholder="至少 8 位，同时包含字母和数字"></label>
-                <label>人员类型
-                    <select name="user_type">
-                        <option value="internal">内部 / 合作拍卖人员</option>
-                        <option value="external">外部竞买 / 响应方</option>
-                    </select>
-                </label>
-                <label>账号角色
-                    <select name="role">
-                        <option value="member">拍卖人员（仅下载资料）</option>
-                        <option value="editor">普通编辑（可登录后台）</option>
-                    </select>
-                </label>
                 <div class="admin-actions full">
-                    <button class="admin-btn" type="submit">创建并启用</button>
+                    <button class="admin-btn" type="submit">创建客户账号</button>
                     <button class="admin-btn light" type="button" data-close-modal="createMemberModal">取消</button>
                 </div>
             </form>
             <p id="createMemberModalMsg" class="admin-message"></p>
+        </div>
+    </div>
+
+    <!-- 弹窗 3b：添加 / 编辑内部人员账号（仅管理人员可用） -->
+    <div id="staffModal" class="admin-modal hidden" role="dialog" aria-modal="true">
+        <div class="admin-modal-dialog narrow">
+            <div class="admin-modal-head">
+                <h3 id="staffModalTitle">添加内部人员账号</h3>
+                <button class="modal-close-btn" type="button" data-close-modal="staffModal" aria-label="关闭">×</button>
+            </div>
+            <p class="field-note" style="margin:0 0 14px;">内部人员登录后可进入管理后台处理日常业务，但不能添加或管理其他内部人员。</p>
+            <form id="staffForm" class="admin-form">
+                <input name="id" type="hidden">
+                <label>登录账号<input name="username" type="text" required minlength="3" maxlength="32" placeholder="例如：zhangsan 或手机号"></label>
+                <label>真实姓名<input name="display_name" type="text" required maxlength="50" placeholder="内部人员姓名"></label>
+                <label>联系电话（选填）<input name="phone" type="tel" maxlength="11" placeholder="11 位手机号，可留空"></label>
+                <label>部门 / 单位<input name="company" type="text" value="山东众信" maxlength="120" placeholder="例如：山东众信 · 拍卖部"></label>
+                <label class="full">登录密码
+                    <input name="password" type="text" minlength="8" placeholder="至少 8 位，同时包含字母和数字">
+                    <span id="staffPwdHint" class="field-note">内部人员可使用登录账号（或填写的手机号）登录后台。</span>
+                </label>
+                <div class="admin-actions full">
+                    <button class="admin-btn" type="submit">保存内部人员</button>
+                    <button class="admin-btn light" type="button" data-close-modal="staffModal">取消</button>
+                </div>
+            </form>
+            <p id="staffModalMsg" class="admin-message"></p>
         </div>
     </div>
 
@@ -2065,6 +2125,6 @@
         </div>
     </div>
 
-    <script src="admin.js?v=20261227-nav-v3"></script>
+    <script src="admin.js?v=20261227-roles-v1"></script>
 </body>
 </html>

@@ -40,19 +40,30 @@ const userStatusLabels = {
     disabled: "已停用",
 };
 
+const userCategoryLabels = {
+    manager: "管理人员",
+    internal: "内部人员",
+    client: "投标/拍卖客户",
+};
+
 const userTypeLabels = {
-    internal: "内部/合作拍卖人员",
-    external: "外部竞买/响应方",
+    manager: "管理人员",
+    internal: "内部人员",
+    external: "投标/拍卖客户",
 };
 
 const userRoleLabels = {
-    super_admin: "超级管理员",
-    admin: "管理员",
-    editor: "内容编辑",
-    member: "拍卖人员",
+    super_admin: "管理人员",
+    staff: "内部人员",
+    admin: "内部人员",
+    editor: "内部人员",
+    member: "投标/拍卖客户",
 };
 
 const state = {
+    currentUser: null,
+    soleManager: null,
+    staffList: [],
     articles: [],
     inquiries: [],
     materials: [],
@@ -112,6 +123,7 @@ const panels = {
     reports: document.querySelector("#reportsPanel"),
     report_editor: document.querySelector("#reportEditorPanel"),
     report_presets: document.querySelector("#reportPresetsPanel"),
+    staff: document.querySelector("#staffPanel"),
     settings: document.querySelector("#settingsPanel"),
 };
 
@@ -127,6 +139,7 @@ const viewToNavKey = {
     reports: "reports",
     report_editor: "reports",
     report_presets: "report_presets",
+    staff: "staff",
     settings: "settings",
 };
 
@@ -141,6 +154,7 @@ const viewToGroup = {
     reports: "appraisal",
     report_editor: "appraisal",
     report_presets: "appraisal",
+    staff: "system",
     settings: "system",
 };
 
@@ -358,6 +372,9 @@ document.querySelectorAll("[data-preset-tab]").forEach((btn) => {
 
 // ==================== 主视图路由切换 ====================
 function switchView(view) {
+    if (view === "staff" && !state.currentUser?.is_manager) {
+        view = "dashboard";
+    }
     state.currentView = view;
     Object.entries(panels).forEach(([name, panel]) => {
         if (panel) {
@@ -383,11 +400,12 @@ function switchView(view) {
         materials: ["响应文件库", "管理通用竞买模板与项目专属响应文件，支持批量上传和多选关联公告。"],
         payments: ["缴费与授权", "核销竞买人付款凭证、查看已授权名单及维护默认收款信息。"],
         submissions: ["报名材料审阅", "按拍卖公告或项目审阅、打包导出竞买人上传的盖章报名材料。"],
-        members: ["竞买人员与日志", "审核注册账号、直接开通内部或合作账号，并查看文件下载留痕。"],
+        members: ["投标/拍卖客户", "审核参与投标、拍卖等客户的注册申请，代开客户账号，并查看文件下载留痕日志。"],
         reports: ["租金评估报告", "查看历史评估报告记录、一键导出 Word (.docx) 或复制旧报告快速新建。"],
         report_editor: ["撰写 / 编辑评估报告", "录入查勘信息、动态标的测算表与附件照片，一键生成原版排版 Word 报告。"],
         report_presets: ["机构与估价师证照库", "维护房地产估价机构信息、机构双证及注册房地产估价师资格证书预置库。"],
-        settings: ["账号安全", "修改当前登录管理员的密码。"],
+        staff: ["内部人员管理", "管理人员专属页面：添加、编辑、启停或重置第二类“内部人员”账号。"],
+        settings: ["账号安全", "修改当前登录账号的密码。"],
     };
     const meta = titles[view] || ["管理后台", ""];
     viewTitle.textContent = meta[0];
@@ -427,6 +445,8 @@ function switchView(view) {
         }
     } else if (view === "report_presets") {
         loadReportPresets();
+    } else if (view === "staff") {
+        loadStaff();
     }
 
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -462,9 +482,19 @@ async function checkLogin() {
             window.location.href = "/materials";
             return;
         }
+        state.currentUser = data.user;
         loginView.classList.add("hidden");
         adminView.classList.remove("hidden");
-        userInfo.textContent = `${data.user.display_name || data.user.username} · ${userRoleLabels[data.user.role] || data.user.role}`;
+        const catLabel = userCategoryLabels[data.user.user_category] || userRoleLabels[data.user.role] || data.user.role;
+        const displayTitle = data.user.is_manager
+            ? data.user.username
+            : (data.user.display_name || data.user.username);
+        userInfo.textContent = `${displayTitle} · ${catLabel}`;
+        document.querySelector("#navStaffBtn")?.classList.toggle("hidden", !data.user.is_manager);
+        const acctBanner = document.querySelector("#currentAccountBanner");
+        if (acctBanner) {
+            acctBanner.textContent = `当前登录账号：${data.user.username}${data.user.display_name && data.user.display_name !== data.user.username ? `（${data.user.display_name}）` : ""} · 人员类别：${catLabel}`;
+        }
         initSidebarGroups();
         switchView("dashboard");
     } else {
@@ -1215,8 +1245,8 @@ document.querySelector("#passwordForm").addEventListener("submit", async (event)
         showMessage(message, "新密码不能与当前密码相同。", true);
         return;
     }
-    if (newPassword.length < 10 || !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
-        showMessage(message, "新密码至少 10 位，并同时包含字母和数字。", true);
+    if (newPassword.length < 8 || !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+        showMessage(message, "新密码至少 8 位，并同时包含字母和数字。", true);
         return;
     }
 
@@ -1633,10 +1663,11 @@ document.querySelector("#submissionRows").addEventListener("click", async (event
     }
 });
 
-// ==================== 竞买人员审核与下载日志（Tab 分离 + 新增账号弹窗） ====================
+// ==================== 第三类：投标/拍卖客户审核与下载日志 ====================
 async function loadMembers() {
     const status = document.querySelector("#memberStatusFilter")?.value || "";
     const params = new URLSearchParams();
+    params.set("category", "client");
     if (status) params.set("status", status);
     const data = await request(`/api/admin/users?${params.toString()}`);
     state.members = data.users || [];
@@ -1647,8 +1678,8 @@ async function loadMembers() {
     const summary = document.querySelector("#memberSummary");
     if (summary) {
         summary.innerHTML = `
-            <span>待审核：${counts.pending || 0}</span>
-            <span>已通过：${counts.active || 0}</span>
+            <span>待审核客户：${counts.pending || 0}</span>
+            <span>已通过客户：${counts.active || 0}</span>
             <span>已驳回：${counts.rejected || 0}</span>
             <span>已停用：${counts.disabled || 0}</span>
         `;
@@ -1664,14 +1695,14 @@ function renderMemberRows() {
         ? state.members.filter((u) => `${u.display_name || ""} ${u.company || ""} ${u.phone || ""} ${u.username || ""}`.toLowerCase().includes(kw))
         : state.members;
     if (!list.length) {
-        rows.innerHTML = '<tr><td colspan="6">暂无匹配的人员账号。</td></tr>';
+        rows.innerHTML = '<tr><td colspan="6">暂无匹配的投标/拍卖客户账号。</td></tr>';
         return;
     }
     rows.innerHTML = list.map((u) => `
         <tr>
             <td><strong>${escapeHtml(u.display_name || u.username)}</strong><br><span class="field-note">${escapeHtml(u.company || "-")}</span></td>
             <td>${escapeHtml(u.phone || u.username)}${u.phone && u.phone !== u.username ? `<br><span class="field-note">账号：${escapeHtml(u.username)}</span>` : ""}</td>
-            <td>${escapeHtml(userTypeLabels[u.user_type] || u.user_type)}<br><span class="field-note">${escapeHtml(userRoleLabels[u.role] || u.role)}</span></td>
+            <td><span class="status-pill">投标/拍卖客户</span></td>
             <td><span class="status-pill ${escapeHtml(u.status)}">${userStatusLabels[u.status] || u.status}</span>${u.review_note ? `<br><span class="field-note">备注：${escapeHtml(u.review_note)}</span>` : ""}</td>
             <td>${escapeHtml(formatDateTime(u.created_at))}</td>
             <td>
@@ -1727,20 +1758,213 @@ document.querySelector("#createMemberForm").addEventListener("submit", async (ev
         await request("/api/admin/users", {
             method: "POST",
             body: JSON.stringify({
+                user_category: "client",
                 company: form.elements.company.value.trim(),
                 display_name: form.elements.display_name.value.trim(),
                 phone: form.elements.phone.value.trim(),
                 password: form.elements.password.value,
-                user_type: form.elements.user_type.value,
-                role: form.elements.role.value,
             }),
         });
         form.reset();
         closeModal("createMemberModal");
-        showMessage(listMsg, "账号已创建并直接启用。");
+        showMessage(listMsg, "客户账号已创建并直接启用。");
         await loadMembers();
     } catch (error) {
         showMessage(modalMsg, error.message, true);
+    }
+});
+
+// ==================== 第二类：内部人员管理（仅第一类管理人员可见可操作） ====================
+async function loadStaff() {
+    if (!state.currentUser?.is_manager) return;
+    const status = document.querySelector("#staffStatusFilter")?.value || "";
+    const params = new URLSearchParams();
+    params.set("category", "internal");
+    if (status) params.set("status", status);
+    const data = await request(`/api/admin/users?${params.toString()}`);
+    state.staffList = data.users || [];
+    state.soleManager = data.manager || null;
+    const mgrNameEl = document.querySelector("#soleManagerName");
+    if (mgrNameEl && data.manager?.username) {
+        mgrNameEl.textContent = data.manager.username;
+    }
+    const counts = data.counts || {};
+    const summary = document.querySelector("#staffSummary");
+    if (summary) {
+        summary.innerHTML = `
+            <span>管理人员：1（唯一账号 ${escapeHtml(data.manager?.username || "zhongxin")}，不可新增）</span>
+            <span>内部人员（正常启用）：${counts.active || 0}</span>
+            <span>已停用：${counts.disabled || 0}</span>
+        `;
+    }
+    renderStaffRows();
+}
+
+function renderStaffRows() {
+    const rows = document.querySelector("#staffRows");
+    if (!rows) return;
+    const kw = (document.querySelector("#staffKeywordSearch")?.value || "").trim().toLowerCase();
+    const list = kw
+        ? state.staffList.filter((u) => `${u.display_name || ""} ${u.company || ""} ${u.phone || ""} ${u.username || ""}`.toLowerCase().includes(kw))
+        : state.staffList;
+    if (!list.length) {
+        rows.innerHTML = '<tr><td colspan="7">暂无内部人员账号，点击右上角“+ 添加内部人员”新增。</td></tr>';
+        return;
+    }
+    rows.innerHTML = list.map((u) => `
+        <tr>
+            <td><strong>${escapeHtml(u.display_name || u.username)}</strong><br><span class="field-note">${escapeHtml(u.company || "山东众信")}</span></td>
+            <td><code>${escapeHtml(u.username)}</code></td>
+            <td>${escapeHtml(u.phone || "-")}</td>
+            <td><span class="status-pill active">内部人员</span></td>
+            <td><span class="status-pill ${u.status === "active" ? "active" : "disabled"}">${u.status === "active" ? "正常启用" : "已停用"}</span></td>
+            <td>${escapeHtml(formatDateTime(u.created_at))}</td>
+            <td>
+                <div class="inline-actions">
+                    <button class="admin-btn light sm" type="button" data-edit-staff="${u.id}">编辑</button>
+                    ${u.status === "active"
+                        ? `<button class="admin-btn light sm" type="button" data-toggle-staff="${u.id}" data-next-status="disabled">停用</button>`
+                        : `<button class="admin-btn success sm" type="button" data-toggle-staff="${u.id}" data-next-status="active">启用</button>`}
+                    <button class="admin-btn light sm" type="button" data-reset-staff-pwd="${u.id}">重置密码</button>
+                    <button class="admin-btn danger sm" type="button" data-delete-staff="${u.id}">删除</button>
+                </div>
+            </td>
+        </tr>
+    `).join("");
+}
+
+function openStaffModal(staff = null) {
+    const form = document.querySelector("#staffForm");
+    if (!form) return;
+    form.reset();
+    const titleEl = document.querySelector("#staffModalTitle");
+    const pwdHint = document.querySelector("#staffPwdHint");
+    if (staff) {
+        form.elements.id.value = String(staff.id);
+        form.elements.username.value = staff.username || "";
+        form.elements.display_name.value = staff.display_name || "";
+        form.elements.phone.value = staff.phone || "";
+        form.elements.company.value = staff.company || "山东众信";
+        form.elements.password.value = "";
+        form.elements.password.required = false;
+        form.elements.password.placeholder = "留空则保持原密码不变";
+        if (titleEl) titleEl.textContent = `编辑内部人员：${staff.display_name || staff.username}`;
+        if (pwdHint) pwdHint.textContent = "如需同时重置密码可直接填写新密码，不修改请留空。";
+    } else {
+        form.elements.id.value = "";
+        form.elements.company.value = "山东众信";
+        form.elements.password.required = true;
+        form.elements.password.placeholder = "至少 8 位，同时包含字母和数字";
+        if (titleEl) titleEl.textContent = "添加内部人员账号";
+        if (pwdHint) pwdHint.textContent = "内部人员可使用登录账号（或所填手机号）进入管理后台。";
+    }
+    showMessage(document.querySelector("#staffModalMsg"), "");
+    openModal("staffModal");
+}
+
+document.querySelector("#staffStatusFilter")?.addEventListener("change", loadStaff);
+document.querySelector("#staffKeywordSearch")?.addEventListener("input", renderStaffRows);
+document.querySelector("#refreshStaffBtn")?.addEventListener("click", loadStaff);
+document.querySelector("#openCreateStaffModalBtn")?.addEventListener("click", () => openStaffModal(null));
+
+document.querySelector("#staffForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const staffId = form.elements.id.value.trim();
+    const modalMsg = document.querySelector("#staffModalMsg");
+    const listMsg = document.querySelector("#staffMessage");
+    const password = form.elements.password.value.trim();
+
+    if (!staffId && !password) {
+        showMessage(modalMsg, "请设置内部人员的初始密码。", true);
+        return;
+    }
+    if (password && (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password))) {
+        showMessage(modalMsg, "密码至少 8 位，并同时包含字母和数字。", true);
+        return;
+    }
+
+    try {
+        if (staffId) {
+            const payload = {
+                username: form.elements.username.value.trim(),
+                display_name: form.elements.display_name.value.trim(),
+                phone: form.elements.phone.value.trim(),
+                company: form.elements.company.value.trim() || "山东众信",
+            };
+            if (password) {
+                payload.new_password = password;
+            }
+            await request(`/api/admin/users/${staffId}`, {
+                method: "PUT",
+                body: JSON.stringify(payload),
+            });
+            showMessage(listMsg, "内部人员信息已更新。");
+        } else {
+            await request("/api/admin/users", {
+                method: "POST",
+                body: JSON.stringify({
+                    user_category: "internal",
+                    username: form.elements.username.value.trim(),
+                    display_name: form.elements.display_name.value.trim(),
+                    phone: form.elements.phone.value.trim(),
+                    company: form.elements.company.value.trim() || "山东众信",
+                    password,
+                }),
+            });
+            showMessage(listMsg, "内部人员账号已添加并启用。");
+        }
+        form.reset();
+        closeModal("staffModal");
+        await loadStaff();
+    } catch (error) {
+        showMessage(modalMsg, error.message, true);
+    }
+});
+
+document.querySelector("#staffRows")?.addEventListener("click", async (event) => {
+    const msg = document.querySelector("#staffMessage");
+    const editId = event.target.dataset.editStaff;
+    const toggleId = event.target.dataset.toggleStaff;
+    const resetPwdId = event.target.dataset.resetStaffPwd;
+    const deleteId = event.target.dataset.deleteStaff;
+
+    try {
+        if (editId) {
+            const target = state.staffList.find((u) => String(u.id) === String(editId));
+            if (target) openStaffModal(target);
+            return;
+        }
+        if (toggleId) {
+            const nextStatus = event.target.dataset.nextStatus;
+            if (nextStatus === "disabled" && !confirm("确定停用该内部人员账号吗？停用后对方将立即退出后台。")) {
+                return;
+            }
+            await request(`/api/admin/users/${toggleId}`, {
+                method: "PUT",
+                body: JSON.stringify({ status: nextStatus }),
+            });
+            showMessage(msg, nextStatus === "active" ? "已恢复启用该内部人员账号。" : "已停用该内部人员账号。");
+            await loadStaff();
+            return;
+        }
+        if (resetPwdId) {
+            const nextPwd = prompt("请输入新密码（至少 8 位，同时包含字母和数字）：");
+            if (!nextPwd) return;
+            await request(`/api/admin/users/${resetPwdId}`, {
+                method: "PUT",
+                body: JSON.stringify({ new_password: nextPwd.trim() }),
+            });
+            showMessage(msg, "内部人员密码已重置，对方旧会话已失效。");
+            return;
+        }
+        if (deleteId && confirm("确定永久删除该内部人员账号吗？")) {
+            await request(`/api/admin/users/${deleteId}`, { method: "DELETE" });
+            showMessage(msg, "内部人员账号已删除。");
+            await loadStaff();
+        }
+    } catch (error) {
+        showMessage(msg, error.message, true);
     }
 });
 

@@ -62,8 +62,10 @@ async function checkCurrentSession() {
         const data = await response.json();
         if (data.ok && data.user) {
             const target = safeNextUrl() || (data.user.is_admin ? "/admin" : "/materials");
-            const name = data.user.display_name || data.user.username;
-            const roleLabel = data.user.is_admin ? "后台管理人员" : (data.user.company || "拍卖人员");
+            const name = data.user.is_manager ? data.user.username : (data.user.display_name || data.user.username);
+            const roleLabel = data.user.is_manager
+                ? "管理人员"
+                : (data.user.is_admin ? "内部人员" : (data.user.company ? `投标/拍卖客户 · ${data.user.company}` : "投标/拍卖客户"));
             alreadyLoggedText.textContent = `当前登录账号：${name}（${roleLabel}）`;
             goWorkspaceBtn.href = target;
             goWorkspaceBtn.textContent = data.user.is_admin ? "进入管理后台" : "进入资料下载中心";
@@ -112,7 +114,6 @@ portalRegisterForm.addEventListener("submit", async (event) => {
     const company = portalRegisterForm.elements.company.value.trim();
     const displayName = portalRegisterForm.elements.display_name.value.trim();
     const phone = portalRegisterForm.elements.phone.value.trim();
-    const userType = portalRegisterForm.elements.user_type.value;
     const password = portalRegisterForm.elements.password.value;
     const confirmPassword = portalRegisterForm.elements.confirm_password.value;
     const website = portalRegisterForm.elements.website.value;
@@ -142,7 +143,6 @@ portalRegisterForm.addEventListener("submit", async (event) => {
             company,
             display_name: displayName,
             phone,
-            user_type: userType,
             password,
             website,
         });

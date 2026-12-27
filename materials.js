@@ -96,7 +96,8 @@ function renderAdminMaterials() {
         return true;
     });
 
-    materialCountEl.textContent = `管理员预览 · 共 ${filtered.length} 份已上架材料`;
+    const roleViewLabel = portalState.user?.is_manager ? "管理人员" : "内部人员";
+    materialCountEl.textContent = `${roleViewLabel}免审视图 · 共 ${filtered.length} 份已上架材料`;
 
     if (!filtered.length) {
         materialsListEl.innerHTML = '<p class="notice-empty">暂无匹配的响应文件或材料。</p>';
@@ -323,8 +324,9 @@ async function initPortal() {
 
     portalState.user = meData.user;
     const u = meData.user;
-    const typeLabel = u.is_admin ? "后台管理人员" : (u.user_type === "internal" ? "内部/合作拍卖人员" : "外部竞买/响应方");
-    userNameEl.textContent = `${u.display_name || u.username}（${typeLabel}）`;
+    const typeLabel = u.is_manager ? "管理人员" : (u.is_admin ? "内部人员" : "投标/拍卖客户");
+    const titleName = u.is_manager ? u.username : (u.display_name || u.username);
+    userNameEl.textContent = `${titleName}（${typeLabel}）`;
     userMetaEl.textContent = [u.company ? `单位：${u.company}` : "", u.phone ? `手机：${u.phone}` : `账号：${u.username}`].filter(Boolean).join(" · ");
     if (u.is_admin) {
         adminLinkEl.classList.remove("hidden");
@@ -441,7 +443,7 @@ pwdForm.addEventListener("submit", async (event) => {
     const oldPassword = pwdForm.elements.old_password.value;
     const newPassword = pwdForm.elements.new_password.value;
     const confirmPassword = pwdForm.elements.confirm_password.value;
-    const minLen = portalState.user?.is_admin ? 10 : 8;
+    const minLen = 8;
 
     if (newPassword !== confirmPassword) {
         pwdMsg.textContent = "两次输入的新密码不一致。";

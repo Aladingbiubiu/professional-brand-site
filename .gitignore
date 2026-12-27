@@ -5,3 +5,4 @@ __pycache__/
 cms-server*.log
 cms-server*.out
 cms-server*.err
+cms_*.log
