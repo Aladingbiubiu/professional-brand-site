@@ -21,36 +21,6 @@ const inquiryStatusLabels = {
     closed: "已完成",
 };
 
-const state = {
-    articles: [],
-    inquiries: [],
-    materials: [],
-    payments: [],
-    accessList: [],
-    submissions: [],
-    members: [],
-    downloadLogs: [],
-    reports: [],
-    reportNextSeq: "001",
-    reportCurrentYear: String(new Date().getFullYear()),
-    reportPresets: {
-        templates: [],
-        org: {},
-        appraisers: [],
-    },
-    reportAttachments: {
-        site_photos: [],
-        client_license: [],
-        property_certs: [],
-        purchase_contracts: [],
-    },
-    reportInitialized: false,
-    reportNoCustom: false,
-    currentView: "dashboard",
-    selectedMaterialArticleIds: new Set(),
-    selectedArticleMaterialIds: new Set(),
-};
-
 const paymentStatusLabels = {
     pending: "待核销",
     paid: "已开通",
@@ -82,28 +52,136 @@ const userRoleLabels = {
     member: "拍卖人员",
 };
 
+const state = {
+    articles: [],
+    inquiries: [],
+    materials: [],
+    payments: [],
+    accessList: [],
+    submissions: [],
+    members: [],
+    downloadLogs: [],
+    reports: [],
+    reportNextSeq: "001",
+    reportCurrentYear: String(new Date().getFullYear()),
+    reportPresets: {
+        templates: [],
+        org: {},
+        appraisers: [],
+    },
+    reportAttachments: {
+        site_photos: [],
+        client_license: [],
+        property_certs: [],
+        purchase_contracts: [],
+    },
+    reportPresetsLoaded: false,
+    reportNoCustom: false,
+    todoCounts: {
+        inquiries: 0,
+        payments: 0,
+        submissions: 0,
+        members: 0,
+    },
+    currentView: "dashboard",
+    selectedMaterialArticleIds: new Set(),
+    selectedArticleMaterialIds: new Set(),
+};
+
 const IMAGE_UPLOAD_MAX_BYTES = 5 * 1024 * 1024;
 const BODY_IMAGE_MAX_WIDTH = 1200;
 const COVER_IMAGE_MAX_WIDTH = 1400;
 const IMAGE_QUALITY = 0.86;
+const NAV_STORAGE_KEY = "zx_admin_collapsed_groups_v1";
 
 const loginView = document.querySelector("#loginView");
 const adminView = document.querySelector("#adminView");
 const userInfo = document.querySelector("#userInfo");
 const viewTitle = document.querySelector("#viewTitle");
 const viewHint = document.querySelector("#viewHint");
+
 const panels = {
     dashboard: document.querySelector("#dashboardPanel"),
-    reports: document.querySelector("#reportsPanel"),
     articles: document.querySelector("#articlesPanel"),
+    editor: document.querySelector("#editorPanel"),
     inquiries: document.querySelector("#inquiriesPanel"),
     materials: document.querySelector("#materialsPanel"),
     payments: document.querySelector("#paymentsPanel"),
     submissions: document.querySelector("#submissionsPanel"),
     members: document.querySelector("#membersPanel"),
-    editor: document.querySelector("#editorPanel"),
+    reports: document.querySelector("#reportsPanel"),
+    report_editor: document.querySelector("#reportEditorPanel"),
+    report_presets: document.querySelector("#reportPresetsPanel"),
     settings: document.querySelector("#settingsPanel"),
 };
+
+const viewToNavKey = {
+    dashboard: "dashboard",
+    articles: "articles",
+    editor: "articles",
+    inquiries: "inquiries",
+    materials: "materials",
+    payments: "payments",
+    submissions: "submissions",
+    members: "members",
+    reports: "reports",
+    report_editor: "reports",
+    report_presets: "report_presets",
+    settings: "settings",
+};
+
+const viewToGroup = {
+    articles: "website",
+    editor: "website",
+    inquiries: "website",
+    materials: "auction",
+    payments: "auction",
+    submissions: "auction",
+    members: "auction",
+    reports: "appraisal",
+    report_editor: "appraisal",
+    report_presets: "appraisal",
+    settings: "system",
+};
+
+const beijingFormatter = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+});
+
+function escapeHtml(value) {
+    return String(value || "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#039;");
+}
+
+function formatDate(value) {
+    return (value || "").replaceAll("-", ".");
+}
+
+function formatDateTime(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return "-";
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+        return beijingFormatter.format(parsed).replaceAll("/", "-");
+    }
+    return raw.replace("T", " ").replace("+00:00", "");
+}
+
+function showMessage(element, text, isError = false) {
+    if (!element) return;
+    element.textContent = text;
+    element.classList.toggle("error", isError);
+}
 
 async function request(path, options = {}) {
     const response = await fetch(path, {
@@ -124,15 +202,297 @@ async function request(path, options = {}) {
     return data;
 }
 
-function formatDate(value) {
-    return (value || "").replaceAll("-", ".");
+// ==================== 侧栏分组折叠与全局待办角标 ====================
+function loadCollapsedGroups() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(NAV_STORAGE_KEY) || "[]");
+        return new Set(Array.isArray(saved) ? saved : []);
+    } catch (_) {
+        return new Set();
+    }
 }
 
-function showMessage(element, text, isError = false) {
-    element.textContent = text;
-    element.classList.toggle("error", isError);
+function saveCollapsedGroups(setObj) {
+    try {
+        localStorage.setItem(NAV_STORAGE_KEY, JSON.stringify(Array.from(setObj)));
+    } catch (_) {}
 }
 
+function initSidebarGroups() {
+    const collapsed = loadCollapsedGroups();
+    document.querySelectorAll(".nav-group[data-nav-group]").forEach((grpEl) => {
+        const key = grpEl.dataset.navGroup;
+        grpEl.classList.toggle("collapsed", collapsed.has(key));
+    });
+}
+
+function expandSidebarGroup(groupKey) {
+    if (!groupKey) return;
+    const grpEl = document.querySelector(`.nav-group[data-nav-group="${groupKey}"]`);
+    if (grpEl && grpEl.classList.contains("collapsed")) {
+        grpEl.classList.remove("collapsed");
+        const collapsed = loadCollapsedGroups();
+        collapsed.delete(groupKey);
+        saveCollapsedGroups(collapsed);
+    }
+}
+
+document.querySelectorAll("[data-toggle-group]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+        const key = btn.dataset.toggleGroup;
+        const grpEl = document.querySelector(`.nav-group[data-nav-group="${key}"]`);
+        if (!grpEl) return;
+        const nextCollapsed = !grpEl.classList.contains("collapsed");
+        grpEl.classList.toggle("collapsed", nextCollapsed);
+        const collapsed = loadCollapsedGroups();
+        if (nextCollapsed) {
+            collapsed.add(key);
+        } else {
+            collapsed.delete(key);
+        }
+        saveCollapsedGroups(collapsed);
+    });
+});
+
+function setBadge(selector, count) {
+    const el = document.querySelector(selector);
+    if (!el) return;
+    const n = Number(count) || 0;
+    el.textContent = String(n);
+    el.classList.toggle("hidden", n <= 0);
+}
+
+function syncTodoBadgesAndDashboard() {
+    const { inquiries, payments, submissions, members } = state.todoCounts;
+    setBadge("#newInquiriesBadge", inquiries);
+    setBadge("#pendingPaymentsBadge", payments);
+    setBadge("#pendingSubmissionsBadge", submissions);
+    setBadge("#pendingUsersBadge", members);
+
+    setBadge("#groupBadgeWebsite", inquiries);
+    setBadge("#groupBadgeAuction", payments + submissions + members);
+
+    const map = [
+        ["#dashPendingPayments", "#dashCardPayments", payments],
+        ["#dashPendingSubmissions", "#dashCardSubmissions", submissions],
+        ["#dashPendingMembers", "#dashCardMembers", members],
+        ["#dashNewInquiries", "#dashCardInquiries", inquiries],
+    ];
+    map.forEach(([numSel, cardSel, val]) => {
+        const numEl = document.querySelector(numSel);
+        const cardEl = document.querySelector(cardSel);
+        if (numEl) numEl.textContent = String(val);
+        if (cardEl) cardEl.classList.toggle("has-todo", val > 0);
+    });
+}
+
+// ==================== 通用弹窗控制 ====================
+function openModal(modalId) {
+    const el = document.getElementById(modalId);
+    if (el) {
+        el.classList.remove("hidden");
+    }
+}
+
+function closeModal(modalId) {
+    const el = document.getElementById(modalId);
+    if (el) {
+        el.classList.add("hidden");
+    }
+}
+
+document.addEventListener("click", (event) => {
+    const closeBtn = event.target.closest("[data-close-modal]");
+    if (closeBtn) {
+        closeModal(closeBtn.dataset.closeModal);
+        return;
+    }
+    if (event.target.classList && event.target.classList.contains("admin-modal")) {
+        event.target.classList.add("hidden");
+    }
+});
+
+document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+        document.querySelectorAll(".admin-modal:not(.hidden)").forEach((m) => m.classList.add("hidden"));
+    }
+});
+
+// ==================== 页内二级 Tab 切换 ====================
+function switchSubTab(attrName, tabValue, panelMap) {
+    document.querySelectorAll(`[${attrName}]`).forEach((btn) => {
+        btn.classList.toggle("active", btn.getAttribute(attrName) === tabValue);
+    });
+    Object.entries(panelMap).forEach(([key, selector]) => {
+        document.querySelector(selector)?.classList.toggle("hidden", key !== tabValue);
+    });
+}
+
+document.querySelectorAll("[data-pay-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+        switchSubTab("data-pay-tab", btn.dataset.payTab, {
+            orders: "#payTabOrders",
+            access: "#payTabAccess",
+            config: "#payTabConfig",
+        });
+    });
+});
+
+document.querySelectorAll("[data-member-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+        switchSubTab("data-member-tab", btn.dataset.memberTab, {
+            users: "#memberTabUsers",
+            logs: "#memberTabLogs",
+        });
+    });
+});
+
+document.querySelectorAll("[data-preset-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+        switchSubTab("data-preset-tab", btn.dataset.presetTab, {
+            appraisers: "#presetTabAppraisers",
+            org: "#presetTabOrg",
+        });
+    });
+});
+
+// ==================== 主视图路由切换 ====================
+function switchView(view) {
+    state.currentView = view;
+    Object.entries(panels).forEach(([name, panel]) => {
+        if (panel) {
+            panel.classList.toggle("hidden", name !== view);
+        }
+    });
+
+    const navKey = viewToNavKey[view] || view;
+    expandSidebarGroup(viewToGroup[view]);
+    document.querySelectorAll(".admin-nav [data-view]").forEach((button) => {
+        button.classList.toggle("active", button.dataset.view === navKey);
+    });
+
+    const titles = {
+        dashboard: ["工作台总览", "集中查看待办审核提醒、常用快捷操作与近期业务动态。"],
+        articles: ["内容管理", "筛选、搜索、编辑、发布或下架官网公告、动态、招商与案例内容。"],
+        editor: ["撰写 / 编辑内容", "设置栏目、收费权限、富文本正文，并可关联已有响应文件。"],
+        inquiries: ["客户需求", "查看官网联系表单留言，并跟进更新处理状态。"],
+        materials: ["响应文件库", "管理通用竞买模板与项目专属响应文件，支持批量上传和多选关联公告。"],
+        payments: ["缴费与授权", "核销竞买人付款凭证、查看已授权名单及维护默认收款信息。"],
+        submissions: ["报名材料审阅", "按拍卖公告或项目审阅、打包导出竞买人上传的盖章报名材料。"],
+        members: ["竞买人员与日志", "审核注册账号、直接开通内部或合作账号，并查看文件下载留痕。"],
+        reports: ["租金评估报告", "查看历史评估报告记录、一键导出 Word (.docx) 或复制旧报告快速新建。"],
+        report_editor: ["撰写 / 编辑评估报告", "录入查勘信息、动态标的测算表与附件照片，一键生成原版排版 Word 报告。"],
+        report_presets: ["机构与估价师证照库", "维护房地产估价机构信息、机构双证及注册房地产估价师资格证书预置库。"],
+        settings: ["账号安全", "修改当前登录管理员的密码。"],
+    };
+    const meta = titles[view] || ["管理后台", ""];
+    viewTitle.textContent = meta[0];
+    viewHint.textContent = meta[1];
+
+    if (view === "dashboard") {
+        loadArticles().catch(() => {});
+        loadReportList().catch(() => {});
+        loadInquiries().catch(() => {});
+        loadPayments().catch(() => {});
+        loadSubmissions().catch(() => {});
+        loadMembers().catch(() => {});
+    } else if (view === "articles") {
+        loadArticles();
+    } else if (view === "editor") {
+        loadMaterials().then(renderArticleMaterialsPicker).catch(() => {});
+    } else if (view === "inquiries") {
+        loadInquiries();
+    } else if (view === "materials") {
+        loadArticles().then(renderMaterialArticlesPicker).catch(() => {});
+        loadMaterials();
+    } else if (view === "payments") {
+        Promise.all([loadArticles(), loadMembers()]).then(populatePaymentSelectors).catch(() => {});
+        loadPaymentSettings();
+        loadPayments();
+        loadAccessList();
+    } else if (view === "submissions") {
+        loadArticles().then(populateSubmissionArticleFilter).catch(() => {});
+        loadSubmissions();
+    } else if (view === "members") {
+        loadMembers();
+        loadDownloadLogs();
+    } else if (view === "reports") {
+        loadReportList();
+        if (!state.reportPresetsLoaded) {
+            loadReportPresets().catch(() => {});
+        }
+    } else if (view === "report_presets") {
+        loadReportPresets();
+    }
+
+    window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+document.querySelectorAll(".admin-nav [data-view]").forEach((button) => {
+    button.addEventListener("click", () => {
+        switchView(button.dataset.view);
+    });
+});
+
+document.querySelectorAll("[data-dash-goto]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+        switchView(btn.dataset.dashGoto);
+    });
+});
+
+document.querySelector("#dashNewArticleBtn")?.addEventListener("click", () => fillForm(null));
+document.querySelector("#dashNewReportBtn")?.addEventListener("click", () => openNewReportEditor());
+document.querySelector("#dashUploadMaterialBtn")?.addEventListener("click", async () => {
+    switchView("materials");
+    await loadArticles().catch(() => {});
+    resetMaterialForm();
+    openModal("materialModal");
+});
+document.querySelector("#dashOpenPresetsBtn")?.addEventListener("click", () => switchView("report_presets"));
+
+// ==================== 登录与会话 ====================
+async function checkLogin() {
+    const data = await request("/api/admin/me");
+    if (data.user) {
+        if (!data.user.is_admin) {
+            window.location.href = "/materials";
+            return;
+        }
+        loginView.classList.add("hidden");
+        adminView.classList.remove("hidden");
+        userInfo.textContent = `${data.user.display_name || data.user.username} · ${userRoleLabels[data.user.role] || data.user.role}`;
+        initSidebarGroups();
+        switchView("dashboard");
+    } else {
+        window.location.href = `/login?next=${encodeURIComponent("/admin")}`;
+    }
+}
+
+document.querySelector("#loginForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const message = document.querySelector("#loginMessage");
+    const form = event.currentTarget;
+    try {
+        await request("/api/admin/login", {
+            method: "POST",
+            body: JSON.stringify({
+                username: form.elements.username.value,
+                password: form.elements.password.value,
+            }),
+        });
+        showMessage(message, "");
+        await checkLogin();
+    } catch (error) {
+        showMessage(message, error.message, true);
+    }
+});
+
+document.querySelector("#logoutBtn").addEventListener("click", async () => {
+    await request("/api/admin/logout", { method: "POST", body: "{}" }).catch(() => {});
+    window.location.href = "/";
+});
+
+// ==================== 富文本与图片工具 ====================
 function updateCoverPreview(path) {
     const preview = document.querySelector("#coverPreview");
     const image = preview.querySelector("img");
@@ -368,146 +728,27 @@ async function normalizeEditorImages() {
     await replaceDataImages(editor(), { maxWidth: BODY_IMAGE_MAX_WIDTH });
 }
 
-function switchView(view) {
-    state.currentView = view;
-    Object.entries(panels).forEach(([name, panel]) => {
-        panel.classList.toggle("hidden", name !== view);
-    });
-    document.querySelectorAll(".admin-nav button").forEach((button) => {
-        button.classList.toggle("active", button.dataset.view === view);
-    });
-
-    const titles = {
-        dashboard: ["工作台", "管理公告、动态、招商信息和案例内容。"],
-        reports: ["评估报告生成", "录入现场查勘信息、动态标的测算表与照片证照，一键导出原版排版 Word (.docx) 评估报告。"],
-        articles: ["内容管理", "筛选、编辑、发布或下架内容。"],
-        inquiries: ["客户需求", "查看官网表单提交，并记录后续联系状态。"],
-        materials: ["响应文件管理", "批量上传通用模板与响应文件，支持多选关联公告。"],
-        payments: ["缴费与公告授权", "配置默认收款信息、核销付款凭证并按公告管理已付费用户的下载权限。"],
-        submissions: ["报名材料管理", "按拍卖公告或项目审阅、导出竞买人上传的盖章报名材料。"],
-        members: ["人员审核与日志", "审核前台注册的拍卖人员账号、开通内部账号并查看下载留痕。"],
-        editor: ["内容编辑", "填写标题、栏目、收费设置、正文，并可直接勾选已有响应文件。"],
-        settings: ["账号设置", "维护管理员登录密码。"],
-    };
-    viewTitle.textContent = titles[view][0];
-    viewHint.textContent = titles[view][1];
-
-    if (view === "dashboard" || view === "articles") {
-        loadArticles();
-    }
-    if (view === "reports") {
-        initReportsView();
-    }
-    if (view === "inquiries") {
-        loadInquiries();
-    }
-    if (view === "materials") {
-        loadArticles().then(renderMaterialArticlesPicker).catch(() => {});
-        loadMaterials();
-    }
-    if (view === "payments") {
-        Promise.all([loadArticles(), loadMembers()]).then(populatePaymentSelectors).catch(() => {});
-        loadPaymentSettings();
-        loadPayments();
-        loadAccessList();
-    }
-    if (view === "submissions") {
-        loadArticles().then(populateSubmissionArticleFilter).catch(() => {});
-        loadSubmissions();
-    }
-    if (view === "members") {
-        loadMembers();
-        loadDownloadLogs();
-    }
-    if (view === "editor") {
-        loadMaterials().then(renderArticleMaterialsPicker).catch(() => {});
-    }
-}
-
-async function checkLogin() {
-    const data = await request("/api/admin/me");
-    if (data.user) {
-        if (!data.user.is_admin) {
-            window.location.href = "/materials";
-            return;
-        }
-        loginView.classList.add("hidden");
-        adminView.classList.remove("hidden");
-        userInfo.textContent = `${data.user.display_name || data.user.username} · ${userRoleLabels[data.user.role] || data.user.role}`;
-        switchView("dashboard");
-        loadMembers().catch(() => {});
-        loadSubmissions().catch(() => {});
-        loadPayments().catch(() => {});
-    } else {
-        window.location.href = `/login?next=${encodeURIComponent("/admin")}`;
-    }
-}
-
+// ==================== 内容管理 & 独立内容编辑页 ====================
 async function loadArticles() {
-    const category = document.querySelector("#categoryFilter").value;
-    const tag = document.querySelector("#tagFilter").value;
-    const status = document.querySelector("#statusFilter").value;
+    const category = document.querySelector("#categoryFilter")?.value || "";
+    const tag = document.querySelector("#tagFilter")?.value || "";
+    const status = document.querySelector("#statusFilter")?.value || "";
     const params = new URLSearchParams();
-    if (category) {
-        params.set("category", category);
-    }
-    if (status) {
-        params.set("status", status);
-    }
+    if (category) params.set("category", category);
+    if (status) params.set("status", status);
     const data = await request(`/api/admin/articles?${params.toString()}`);
     state.articles = tag ? data.articles.filter((article) => article.tag === tag) : data.articles;
     renderRows();
     renderDashboard();
 }
 
-async function loadInquiries() {
-    const status = document.querySelector("#inquiryStatusFilter").value;
-    const params = new URLSearchParams();
-    if (status) {
-        params.set("status", status);
-    }
-    const data = await request(`/api/admin/inquiries?${params.toString()}`);
-    state.inquiries = data.inquiries;
-    renderInquiryRows();
-}
-
-function formatDateTime(value) {
-    return String(value || "").replace("T", " ").replace("+00:00", " UTC");
-}
-
-function renderInquiryRows() {
-    const rows = document.querySelector("#inquiryRows");
-    if (!state.inquiries.length) {
-        rows.innerHTML = '<tr><td colspan="6">暂无客户需求。</td></tr>';
-        return;
-    }
-    rows.innerHTML = state.inquiries.map((inquiry) => `
-        <tr>
-            <td><strong>${escapeHtml(inquiry.name)}</strong><br><a href="tel:${escapeHtml(inquiry.phone)}">${escapeHtml(inquiry.phone)}</a></td>
-            <td>${escapeHtml(inquiry.company)}<br><span class="status-pill">${escapeHtml(inquiry.topic)}</span></td>
-            <td class="inquiry-message">${escapeHtml(inquiry.message)}</td>
-            <td><span class="status-pill">${inquiryStatusLabels[inquiry.status] || inquiry.status}</span></td>
-            <td>${escapeHtml(formatDateTime(inquiry.created_at))}</td>
-            <td>
-                <select data-inquiry-status="${inquiry.id}">
-                    <option value="new" ${inquiry.status === "new" ? "selected" : ""}>待处理</option>
-                    <option value="contacted" ${inquiry.status === "contacted" ? "selected" : ""}>已联系</option>
-                    <option value="closed" ${inquiry.status === "closed" ? "selected" : ""}>已完成</option>
-                </select>
-                <button class="admin-btn danger" type="button" data-delete-inquiry="${inquiry.id}">删除</button>
-            </td>
-        </tr>
-    `).join("");
-}
-
 function updateTagFilterVisibility() {
     const categoryFilter = document.querySelector("#categoryFilter");
     const tagFilter = document.querySelector("#tagFilter");
+    if (!categoryFilter || !tagFilter) return;
     const shouldShow = categoryFilter.value === "investment";
-
     tagFilter.classList.toggle("hidden", !shouldShow);
     tagFilter.disabled = !shouldShow;
-
     if (!shouldShow) {
         tagFilter.value = "";
     }
@@ -515,20 +756,64 @@ function updateTagFilterVisibility() {
 
 function renderRows() {
     const rows = document.querySelector("#articleRows");
-    rows.innerHTML = state.articles.map((article) => `
+    if (!rows) return;
+    const kw = (document.querySelector("#articleKeywordSearch")?.value || "").trim().toLowerCase();
+    const list = kw
+        ? state.articles.filter((a) => `${a.title} ${a.tag || ""}`.toLowerCase().includes(kw))
+        : state.articles;
+    if (!list.length) {
+        rows.innerHTML = '<tr><td colspan="6">暂无匹配的内容记录。</td></tr>';
+        return;
+    }
+    rows.innerHTML = list.map((article) => `
         <tr>
-            <td>${escapeHtml(article.title)}</td>
+            <td><strong>${escapeHtml(article.title)}</strong></td>
             <td>${categoryLabels[article.category] || article.category}</td>
             <td>${escapeHtml(article.tag || "-")}</td>
-            <td><span class="status-pill">${statusLabels[article.status] || article.status}</span></td>
+            <td><span class="status-pill ${article.status === "published" ? "active" : (article.status === "archived" ? "disabled" : "pending")}">${statusLabels[article.status] || article.status}</span></td>
             <td>${formatDate(article.published_at)}</td>
             <td>
-                <button class="admin-btn light" type="button" data-edit="${article.id}">编辑</button>
-                <button class="admin-btn danger" type="button" data-delete="${article.id}">删除</button>
+                <div class="inline-actions">
+                    <button class="admin-btn light sm" type="button" data-edit="${article.id}">编辑</button>
+                    <button class="admin-btn danger sm" type="button" data-delete="${article.id}">删除</button>
+                </div>
             </td>
         </tr>
     `).join("");
 }
+
+function renderDashboard() {
+    const list = document.querySelector("#dashboardList");
+    if (!list) return;
+    const latest = state.articles.slice(0, 5);
+    if (!latest.length) {
+        list.innerHTML = '<p class="field-note">暂无已发布内容。</p>';
+        return;
+    }
+    list.innerHTML = `
+        <table class="article-table">
+            <thead><tr><th>标题</th><th>栏目</th><th>状态</th><th>日期</th></tr></thead>
+            <tbody>
+                ${latest.map((article) => `
+                    <tr>
+                        <td><a href="javascript:void(0)" data-dash-edit-article="${article.id}" style="color:var(--navy);font-weight:700;">${escapeHtml(article.title)}</a></td>
+                        <td>${categoryLabels[article.category] || article.category}</td>
+                        <td><span class="status-pill ${article.status === "published" ? "active" : "pending"}">${statusLabels[article.status] || article.status}</span></td>
+                        <td>${formatDate(article.published_at)}</td>
+                    </tr>
+                `).join("")}
+            </tbody>
+        </table>
+    `;
+}
+
+document.querySelector("#dashboardList")?.addEventListener("click", (event) => {
+    const editId = event.target.dataset.dashEditArticle;
+    if (editId) {
+        const art = state.articles.find((a) => String(a.id) === String(editId));
+        if (art) fillForm(art);
+    }
+});
 
 function updateTagHelp() {
     const form = document.querySelector("#articleForm");
@@ -553,31 +838,6 @@ function normalizeInvestmentTag(payload) {
     return payload;
 }
 
-function renderDashboard() {
-    const list = document.querySelector("#dashboardList");
-    const latest = state.articles.slice(0, 6);
-    if (!latest.length) {
-        list.innerHTML = "<p>暂无内容。</p>";
-        return;
-    }
-    list.innerHTML = `
-        <table class="article-table">
-            <thead><tr><th>标题</th><th>栏目</th><th>细分/标签</th><th>状态</th><th>日期</th></tr></thead>
-            <tbody>
-                ${latest.map((article) => `
-                    <tr>
-                        <td>${escapeHtml(article.title)}</td>
-                        <td>${categoryLabels[article.category] || article.category}</td>
-                        <td>${escapeHtml(article.tag || "-")}</td>
-                        <td><span class="status-pill">${statusLabels[article.status] || article.status}</span></td>
-                        <td>${formatDate(article.published_at)}</td>
-                    </tr>
-                `).join("")}
-            </tbody>
-        </table>
-    `;
-}
-
 function fillForm(article = null) {
     const form = document.querySelector("#articleForm");
     form.reset();
@@ -596,6 +856,12 @@ function fillForm(article = null) {
     setEditorContent(article?.body || "");
     form.elements.cover_image.value = article?.cover_image || "";
     state.selectedArticleMaterialIds = new Set((article?.material_ids || []).map((id) => Number(id)));
+
+    const modeTitle = document.querySelector("#articleEditorModeTitle");
+    if (modeTitle) {
+        modeTitle.textContent = article?.id ? `正在编辑：${article.title}` : "发布新内容";
+    }
+
     updateTagHelp();
     updateCoverPreview(form.elements.cover_image.value);
     showMessage(document.querySelector("#editorMessage"), "");
@@ -633,330 +899,24 @@ function previewCurrent() {
     const id = document.querySelector("#articleForm").elements.id.value;
     if (id) {
         window.open(`article.html?id=${id}`, "_blank", "noopener");
+    } else {
+        alert("请先保存内容后再预览详情页。");
     }
 }
-
-function escapeHtml(value) {
-    return String(value || "")
-        .replaceAll("&", "&amp;")
-        .replaceAll("<", "&lt;")
-        .replaceAll(">", "&gt;")
-        .replaceAll('"', "&quot;")
-        .replaceAll("'", "&#039;");
-}
-
-document.querySelector("#loginForm").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const message = document.querySelector("#loginMessage");
-    const form = event.currentTarget;
-    try {
-        await request("/api/admin/login", {
-            method: "POST",
-            body: JSON.stringify({
-                username: form.elements.username.value,
-                password: form.elements.password.value,
-            }),
-        });
-        showMessage(message, "");
-        await checkLogin();
-    } catch (error) {
-        showMessage(message, error.message, true);
-    }
-});
-
-document.querySelector("#logoutBtn").addEventListener("click", async () => {
-    await request("/api/admin/logout", { method: "POST", body: "{}" }).catch(() => {});
-    window.location.href = "/";
-});
-
-document.querySelectorAll(".admin-nav button").forEach((button) => {
-    button.addEventListener("click", () => {
-        if (button.dataset.view === "editor") {
-            fillForm();
-            return;
-        }
-        switchView(button.dataset.view);
-    });
-});
 
 document.querySelector("#categoryFilter").addEventListener("change", () => {
-    function populatePaymentSelectors() {
-    const artFilter = document.querySelector("#paymentArticleFilter");
-    const grantArt = document.querySelector("#grantArticleSelect");
-    const grantUser = document.querySelector("#grantUserSelect");
-    const candidates = state.articles.filter((a) => a.category === "auction" || a.category === "investment");
-    const opts = candidates.map((a) =>
-        `<option value="${a.id}">[${categoryLabels[a.category] || a.category}] ${escapeHtml(a.title)} (${formatDate(a.published_at)})</option>`
-    ).join("");
-    if (artFilter) {
-        const prev = artFilter.value;
-        artFilter.innerHTML = '<option value="">全部公告</option>' + opts;
-        if (prev) {
-            artFilter.value = prev;
-        }
-    }
-    if (grantArt) {
-        const prev = grantArt.value;
-        grantArt.innerHTML = '<option value="">请选择公告</option>' + opts;
-        if (prev) {
-            grantArt.value = prev;
-        }
-    }
-    if (grantUser) {
-        const prev = grantUser.value;
-        const activeMembers = state.members.filter((u) => u.status === "active");
-        grantUser.innerHTML = '<option value="">请选择用户</option>' + activeMembers.map((u) =>
-            `<option value="${u.id}">${escapeHtml(u.display_name || u.username)} · ${escapeHtml(u.company || "-")} (${escapeHtml(u.phone || u.username)})</option>`
-        ).join("");
-        if (prev) {
-            grantUser.value = prev;
-        }
-    }
-}
-
-async function loadPaymentSettings() {
-    const data = await request("/api/admin/payment-settings");
-    const form = document.querySelector("#paymentSettingsForm");
-    if (!form || !data.settings) {
-        return;
-    }
-    form.elements.default_fee_amount.value = data.settings.default_fee_amount || "";
-    form.elements.default_fee_note.value = data.settings.default_fee_note || "";
-    form.elements.payment_qr_image.value = data.settings.payment_qr_image || "";
-}
-
-async function loadPayments() {
-    const params = new URLSearchParams();
-    const aid = document.querySelector("#paymentArticleFilter")?.value || "";
-    const st = document.querySelector("#paymentStatusFilter")?.value || "";
-    const q = (document.querySelector("#paymentSearch")?.value || "").trim();
-    if (aid) {
-        params.set("article_id", aid);
-    }
-    if (st) {
-        params.set("status", st);
-    }
-    if (q) {
-        params.set("q", q);
-    }
-    const data = await request(`/api/admin/payments?${params.toString()}`);
-    state.payments = data.payments || [];
-    const counts = data.counts || {};
-    const badge = document.querySelector("#pendingPaymentsBadge");
-    if (badge) {
-        badge.textContent = String(counts.pending || 0);
-        badge.classList.toggle("hidden", !counts.pending);
-    }
-    const summary = document.querySelector("#paymentSummary");
-    if (summary) {
-        summary.innerHTML = `
-            <span>待核销：${counts.pending || 0}</span>
-            <span>已确认开通：${counts.paid || 0}</span>
-            <span>已驳回：${counts.rejected || 0}</span>
-        `;
-    }
-    renderPaymentRows();
-}
-
-function renderPaymentRows() {
-    const rows = document.querySelector("#paymentRows");
-    if (!rows) {
-        return;
-    }
-    if (!state.payments.length) {
-        rows.innerHTML = '<tr><td colspan="7">暂无缴费凭证记录。</td></tr>';
-        return;
-    }
-    rows.innerHTML = state.payments.map((item) => `
-        <tr>
-            <td><strong>${escapeHtml(item.display_name || item.username)}</strong><br><span class="field-note">${escapeHtml(item.company || "-")} · ${escapeHtml(item.phone || item.username)}</span></td>
-            <td><a href="article.html?id=${item.article_id}" target="_blank" rel="noopener">${escapeHtml(item.article_title || `公告 #${item.article_id}`)}</a></td>
-            <td><code>${escapeHtml(item.order_no)}</code>${item.amount ? `<br><span class="field-note">金额：¥ ${escapeHtml(item.amount)}</span>` : ""}</td>
-            <td class="inquiry-message">
-                ${escapeHtml(item.payer_note || "-")}
-                ${item.receipt_original_name ? `<br><a href="/api/payments/${item.id}/receipt" target="_blank" rel="noopener">查看凭证：${escapeHtml(item.receipt_original_name)}</a>` : ""}
-                ${item.review_note ? `<br><span style="color:#9f2f2f;">审核意见：${escapeHtml(item.review_note)}</span>` : ""}
-            </td>
-            <td><span class="status-pill ${item.status === "paid" ? "active" : (item.status === "rejected" ? "rejected" : "pending")}">${paymentStatusLabels[item.status] || item.status}</span></td>
-            <td>${escapeHtml(formatDateTime(item.created_at))}</td>
-            <td>
-                <div class="inline-actions">
-                    ${item.status !== "paid" ? `<button class="admin-btn success sm" type="button" data-approve-pay="${item.id}">确认收款并开通</button>` : ""}
-                    ${item.status === "pending" ? `<button class="admin-btn danger sm" type="button" data-reject-pay="${item.id}">驳回</button>` : ""}
-                    <button class="admin-btn danger sm" type="button" data-delete-pay="${item.id}">删除</button>
-                </div>
-            </td>
-        </tr>
-    `).join("");
-}
-
-async function loadAccessList() {
-    const params = new URLSearchParams();
-    const aid = document.querySelector("#paymentArticleFilter")?.value || "";
-    const q = (document.querySelector("#paymentSearch")?.value || "").trim();
-    if (aid) {
-        params.set("article_id", aid);
-    }
-    if (q) {
-        params.set("q", q);
-    }
-    const data = await request(`/api/admin/article-access?${params.toString()}`);
-    state.accessList = data.access_list || [];
-    const rows = document.querySelector("#accessRows");
-    if (!rows) {
-        return;
-    }
-    if (!state.accessList.length) {
-        rows.innerHTML = '<tr><td colspan="5">暂无已开通的公告授权记录。</td></tr>';
-        return;
-    }
-    rows.innerHTML = state.accessList.map((item) => `
-        <tr>
-            <td><strong>${escapeHtml(item.display_name || item.username)}</strong><br><span class="field-note">${escapeHtml(item.company || "-")} · ${escapeHtml(item.phone || item.username)}</span></td>
-            <td><a href="article.html?id=${item.article_id}" target="_blank" rel="noopener">${escapeHtml(item.article_title || `公告 #${item.article_id}`)}</a></td>
-            <td><span class="status-pill active">${item.source === "manual" ? "手动开通" : (item.source === "receipt" ? "凭证核销" : item.source)}</span>${item.note ? `<br><span class="field-note">${escapeHtml(item.note)}</span>` : ""}</td>
-            <td>${escapeHtml(formatDateTime(item.created_at))}<br><span class="field-note">操作人：${escapeHtml(item.granted_by || "-")}</span></td>
-            <td><button class="admin-btn danger sm" type="button" data-revoke-access="${item.id}">撤销授权</button></td>
-        </tr>
-    `).join("");
-}
-
-document.querySelector("#paymentSettingsForm").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const msg = document.querySelector("#paymentSettingsMsg");
-    try {
-        await request("/api/admin/payment-settings", {
-            method: "PUT",
-            body: JSON.stringify({
-                default_fee_amount: form.elements.default_fee_amount.value.trim(),
-                default_fee_note: form.elements.default_fee_note.value.trim(),
-                payment_qr_image: form.elements.payment_qr_image.value.trim(),
-            }),
-        });
-        showMessage(msg, "默认收款配置已保存。");
-    } catch (error) {
-        showMessage(msg, error.message, true);
-    }
-});
-
-document.querySelector("#paymentQrUpload").addEventListener("change", async (event) => {
-    const file = event.target.files[0];
-    if (!file) {
-        return;
-    }
-    const msg = document.querySelector("#paymentSettingsMsg");
-    showMessage(msg, "收款码上传中...");
-    try {
-        const path = await uploadImageFile(file, { maxWidth: 800 });
-        document.querySelector("#paymentSettingsForm").elements.payment_qr_image.value = path;
-        showMessage(msg, `收款码已上传：${path}，请点击“保存收款配置”生效。`);
-    } catch (error) {
-        showMessage(msg, error.message, true);
-    } finally {
-        event.target.value = "";
-    }
-});
-
-document.querySelector("#paymentArticleFilter").addEventListener("change", () => {
-    loadPayments();
-    loadAccessList();
-});
-document.querySelector("#paymentStatusFilter").addEventListener("change", loadPayments);
-document.querySelector("#paymentSearch").addEventListener("input", () => {
-    loadPayments();
-    loadAccessList();
-});
-document.querySelector("#refreshPaymentsBtn").addEventListener("click", () => {
-    loadPayments();
-    loadAccessList();
-});
-
-document.querySelector("#paymentRows").addEventListener("click", async (event) => {
-    const msg = document.querySelector("#paymentMessage");
-    const approveId = event.target.dataset.approvePay;
-    const rejectId = event.target.dataset.rejectPay;
-    const deleteId = event.target.dataset.deletePay;
-    try {
-        if (approveId) {
-            await request(`/api/admin/payments/${approveId}`, {
-                method: "PUT",
-                body: JSON.stringify({ status: "paid", review_note: "" }),
-            });
-            showMessage(msg, "已确认收款，该用户的本公告竞买文件下载权限已立即开通。");
-            await Promise.all([loadPayments(), loadAccessList()]);
-            return;
-        }
-        if (rejectId) {
-            const note = prompt("请输入驳回原因（会展示给提交人）：", "未核对到对应到账记录，请核对后重新上传");
-            if (note === null) {
-                return;
-            }
-            await request(`/api/admin/payments/${rejectId}`, {
-                method: "PUT",
-                body: JSON.stringify({ status: "rejected", review_note: note.trim() }),
-            });
-            showMessage(msg, "已驳回该付款凭证。");
-            await loadPayments();
-            return;
-        }
-        if (deleteId && confirm("确定删除这条缴费记录吗？（已开通的授权请在下方名单撤销）")) {
-            await request(`/api/admin/payments/${deleteId}`, { method: "DELETE" });
-            showMessage(msg, "缴费记录已删除。");
-            await loadPayments();
-        }
-    } catch (error) {
-        showMessage(msg, error.message, true);
-    }
-});
-
-document.querySelector("#manualGrantForm").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const msg = document.querySelector("#grantMessage");
-    try {
-        await request("/api/admin/article-access", {
-            method: "POST",
-            body: JSON.stringify({
-                user_id: Number(form.elements.user_id.value),
-                article_id: Number(form.elements.article_id.value),
-                note: form.elements.note.value.trim(),
-            }),
-        });
-        form.elements.note.value = "";
-        showMessage(msg, "已为该用户手动开通所选公告的竞买文件下载权限。");
-        await loadAccessList();
-    } catch (error) {
-        showMessage(msg, error.message, true);
-    }
-});
-
-document.querySelector("#accessRows").addEventListener("click", async (event) => {
-    const accessId = event.target.dataset.revokeAccess;
-    if (!accessId || !confirm("确定撤销该用户对此公告的竞买文件下载权限吗？")) {
-        return;
-    }
-    const msg = document.querySelector("#grantMessage");
-    try {
-        await request(`/api/admin/article-access/${accessId}`, { method: "DELETE" });
-        showMessage(msg, "已撤销下载权限。");
-        await loadAccessList();
-    } catch (error) {
-        showMessage(msg, error.message, true);
-    }
-});
-
-updateTagFilterVisibility();
+    updateTagFilterVisibility();
     loadArticles();
 });
 document.querySelector("#tagFilter").addEventListener("change", loadArticles);
 document.querySelector("#statusFilter").addEventListener("change", loadArticles);
-document.querySelector("#inquiryStatusFilter").addEventListener("change", loadInquiries);
-document.querySelector("#refreshInquiriesBtn").addEventListener("click", loadInquiries);
-document.querySelector("#newArticleBtn").addEventListener("click", () => fillForm());
-document.querySelector("#clearFormBtn").addEventListener("click", () => fillForm());
+document.querySelector("#articleKeywordSearch")?.addEventListener("input", renderRows);
+document.querySelector("#newArticleBtn").addEventListener("click", () => fillForm(null));
+document.querySelector("#backToArticlesBtn")?.addEventListener("click", () => switchView("articles"));
+document.querySelector("#clearFormBtn").addEventListener("click", () => fillForm(null));
 document.querySelector("#previewBtn").addEventListener("click", previewCurrent);
 document.querySelector("#articleForm").elements.category.addEventListener("change", updateTagHelp);
+
 editor().addEventListener("input", () => {
     syncEditorToTextarea();
     updateToolbarState();
@@ -980,27 +940,21 @@ document.querySelectorAll("[data-command]").forEach((button) => {
 
 document.querySelector("#fontSizeSelect").addEventListener("change", (event) => {
     const size = event.target.value;
-    if (!size) {
-        return;
-    }
+    if (!size) return;
     applyInlineStyle({ fontSize: size });
     event.target.value = "";
 });
 
 document.querySelector("#lineHeightSelect").addEventListener("change", (event) => {
     const lineHeight = event.target.value;
-    if (!lineHeight) {
-        return;
-    }
+    if (!lineHeight) return;
     applyBlockStyle({ lineHeight });
     event.target.value = "";
 });
 
 document.querySelector("#blockFormatSelect").addEventListener("change", (event) => {
     const format = event.target.value;
-    if (!format) {
-        return;
-    }
+    if (!format) return;
     editor().focus();
     document.execCommand("formatBlock", false, format);
     event.target.value = "";
@@ -1029,53 +983,22 @@ document.querySelector("#articleRows").addEventListener("click", async (event) =
     }
 });
 
-document.querySelector("#inquiryRows").addEventListener("change", async (event) => {
-    const inquiryId = event.target.dataset.inquiryStatus;
-    if (!inquiryId) {
-        return;
-    }
-    const message = document.querySelector("#inquiryMessage");
-    try {
-        await request(`/api/admin/inquiries/${inquiryId}`, {
-            method: "PUT",
-            body: JSON.stringify({ status: event.target.value }),
-        });
-        showMessage(message, "需求状态已更新。");
-        await loadInquiries();
-    } catch (error) {
-        showMessage(message, error.message, true);
-    }
-});
-
-document.querySelector("#inquiryRows").addEventListener("click", async (event) => {
-    const inquiryId = event.target.dataset.deleteInquiry;
-    if (!inquiryId || !confirm("确定删除这条客户需求吗？")) {
-        return;
-    }
-    const message = document.querySelector("#inquiryMessage");
-    try {
-        await request(`/api/admin/inquiries/${inquiryId}`, { method: "DELETE" });
-        showMessage(message, "客户需求已删除。");
-        await loadInquiries();
-    } catch (error) {
-        showMessage(message, error.message, true);
-    }
-});
-
 document.querySelector("#articleForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
     const id = form.elements.id.value;
     const message = document.querySelector("#editorMessage");
     try {
-        showMessage(message, "正在整理正文图片，请稍候...");
+        showMessage(message, "正在整理正文图片并保存，请稍候...");
         await normalizeEditorImages();
         const saved = await request(id ? `/api/admin/articles/${id}` : "/api/admin/articles", {
             method: id ? "PUT" : "POST",
             body: JSON.stringify(formPayload()),
         });
         form.elements.id.value = saved.article.id;
-        showMessage(message, "已保存。发布状态为“已发布”时，前台会自动显示。");
+        const modeTitle = document.querySelector("#articleEditorModeTitle");
+        if (modeTitle) modeTitle.textContent = `正在编辑：${saved.article.title}`;
+        showMessage(message, "内容已保存。点击左上角“返回内容列表”可回到总览。");
         await loadArticles();
     } catch (error) {
         showMessage(message, error.message, true);
@@ -1084,9 +1007,7 @@ document.querySelector("#articleForm").addEventListener("submit", async (event) 
 
 document.querySelector("#coverUpload").addEventListener("change", async (event) => {
     const file = event.target.files[0];
-    if (!file) {
-        return;
-    }
+    if (!file) return;
     const message = document.querySelector("#editorMessage");
     const uploadInput = event.currentTarget;
     uploadInput.disabled = true;
@@ -1106,9 +1027,7 @@ document.querySelector("#coverUpload").addEventListener("change", async (event) 
 
 document.querySelector("#bodyImageUpload").addEventListener("change", async (event) => {
     const file = event.target.files[0];
-    if (!file) {
-        return;
-    }
+    if (!file) return;
     const message = document.querySelector("#editorMessage");
     const input = event.currentTarget;
     input.disabled = true;
@@ -1131,10 +1050,7 @@ document.querySelector("#articleForm").elements.cover_image.addEventListener("in
 
 editor().addEventListener("paste", async (event) => {
     const clipboard = event.clipboardData;
-    if (!clipboard) {
-        return;
-    }
-
+    if (!clipboard) return;
     const message = document.querySelector("#editorMessage");
     const imageFiles = clipboardImageFiles(clipboard);
     const html = clipboard.getData("text/html");
@@ -1178,15 +1094,11 @@ editor().addEventListener("paste", async (event) => {
 document.querySelector("#articleForm").elements.cover_image.addEventListener("paste", async (event) => {
     const coverInput = event.currentTarget;
     const clipboard = event.clipboardData;
-    if (!clipboard) {
-        return;
-    }
+    if (!clipboard) return;
     const imageFiles = clipboardImageFiles(clipboard);
     const html = clipboard.getData("text/html");
     const pastedImage = html ? new DOMParser().parseFromString(html, "text/html").querySelector("img") : null;
-    if (!imageFiles.length && !pastedImage) {
-        return;
-    }
+    if (!imageFiles.length && !pastedImage) return;
 
     event.preventDefault();
     const message = document.querySelector("#editorMessage");
@@ -1208,6 +1120,81 @@ document.querySelector("#articleForm").elements.cover_image.addEventListener("pa
     }
 });
 
+// ==================== 客户需求总览 ====================
+async function loadInquiries() {
+    const status = document.querySelector("#inquiryStatusFilter")?.value || "";
+    const params = new URLSearchParams();
+    if (status) params.set("status", status);
+    const data = await request(`/api/admin/inquiries?${params.toString()}`);
+    state.inquiries = data.inquiries || [];
+    if (!status) {
+        state.todoCounts.inquiries = state.inquiries.filter((i) => i.status === "new").length;
+        syncTodoBadgesAndDashboard();
+    }
+    renderInquiryRows();
+}
+
+function renderInquiryRows() {
+    const rows = document.querySelector("#inquiryRows");
+    if (!rows) return;
+    if (!state.inquiries.length) {
+        rows.innerHTML = '<tr><td colspan="6">暂无客户需求。</td></tr>';
+        return;
+    }
+    rows.innerHTML = state.inquiries.map((inquiry) => `
+        <tr>
+            <td><strong>${escapeHtml(inquiry.name)}</strong><br><a href="tel:${escapeHtml(inquiry.phone)}">${escapeHtml(inquiry.phone)}</a></td>
+            <td>${escapeHtml(inquiry.company)}<br><span class="status-pill">${escapeHtml(inquiry.topic)}</span></td>
+            <td class="inquiry-message">${escapeHtml(inquiry.message)}</td>
+            <td><span class="status-pill ${inquiry.status === "new" ? "pending" : (inquiry.status === "closed" ? "active" : "")}">${inquiryStatusLabels[inquiry.status] || inquiry.status}</span></td>
+            <td>${escapeHtml(formatDateTime(inquiry.created_at))}</td>
+            <td>
+                <div class="inline-actions">
+                    <select data-inquiry-status="${inquiry.id}" style="padding:5px 8px;border:1px solid var(--line);">
+                        <option value="new" ${inquiry.status === "new" ? "selected" : ""}>待处理</option>
+                        <option value="contacted" ${inquiry.status === "contacted" ? "selected" : ""}>已联系</option>
+                        <option value="closed" ${inquiry.status === "closed" ? "selected" : ""}>已完成</option>
+                    </select>
+                    <button class="admin-btn danger sm" type="button" data-delete-inquiry="${inquiry.id}">删除</button>
+                </div>
+            </td>
+        </tr>
+    `).join("");
+}
+
+document.querySelector("#inquiryStatusFilter").addEventListener("change", loadInquiries);
+document.querySelector("#refreshInquiriesBtn").addEventListener("click", loadInquiries);
+
+document.querySelector("#inquiryRows").addEventListener("change", async (event) => {
+    const inquiryId = event.target.dataset.inquiryStatus;
+    if (!inquiryId) return;
+    const message = document.querySelector("#inquiryMessage");
+    try {
+        await request(`/api/admin/inquiries/${inquiryId}`, {
+            method: "PUT",
+            body: JSON.stringify({ status: event.target.value }),
+        });
+        showMessage(message, "需求状态已更新。");
+        await loadInquiries();
+    } catch (error) {
+        showMessage(message, error.message, true);
+    }
+});
+
+document.querySelector("#inquiryRows").addEventListener("click", async (event) => {
+    const inquiryId = event.target.dataset.deleteInquiry;
+    if (!inquiryId || !confirm("确定删除这条客户需求吗？")) return;
+    const message = document.querySelector("#inquiryMessage");
+    try {
+        await request(`/api/admin/inquiries/${inquiryId}`, { method: "DELETE" });
+        showMessage(message, "客户需求已删除。");
+        await loadInquiries();
+    } catch (error) {
+        showMessage(message, error.message, true);
+    }
+});
+
+// ==================== 账号安全 ====================
 document.querySelector("#passwordForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -1244,30 +1231,21 @@ document.querySelector("#passwordForm").addEventListener("submit", async (event)
     }
 });
 
+// ==================== 响应文件库（总览列表 + 弹窗上传/编辑） ====================
 function formatFileSize(bytes) {
     const n = Number(bytes) || 0;
-    if (n < 1024) {
-        return `${n} B`;
-    }
-    if (n < 1024 * 1024) {
-        return `${(n / 1024).toFixed(1)} KB`;
-    }
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
     return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function renderMaterialArticlesPicker() {
     const box = document.querySelector("#materialArticlesPicker");
-    if (!box) {
-        return;
-    }
+    if (!box) return;
     const q = (document.querySelector("#materialArticlesSearch")?.value || "").trim().toLowerCase();
     const candidates = state.articles.filter((a) => {
-        if (a.category !== "auction" && a.category !== "investment") {
-            return false;
-        }
-        if (q && !a.title.toLowerCase().includes(q)) {
-            return false;
-        }
+        if (a.category !== "auction" && a.category !== "investment") return false;
+        if (q && !a.title.toLowerCase().includes(q)) return false;
         return true;
     });
     if (!candidates.length) {
@@ -1284,18 +1262,14 @@ function renderMaterialArticlesPicker() {
 
 function renderArticleMaterialsPicker() {
     const box = document.querySelector("#articleMaterialsPicker");
-    if (!box) {
-        return;
-    }
+    if (!box) return;
     const q = (document.querySelector("#articleMaterialsSearch")?.value || "").trim().toLowerCase();
     const candidates = state.materials.filter((m) => {
-        if (q && !`${m.title} ${m.original_name} ${m.project_name}`.toLowerCase().includes(q)) {
-            return false;
-        }
+        if (q && !`${m.title} ${m.original_name} ${m.project_name}`.toLowerCase().includes(q)) return false;
         return true;
     });
     if (!candidates.length) {
-        box.innerHTML = '<span class="field-note">资料库暂无文件，请先在“响应文件管理”上传。</span>';
+        box.innerHTML = '<span class="field-note">资料库暂无文件，请先在“响应文件库”上传。</span>';
         return;
     }
     box.innerHTML = candidates.map((m) => `
@@ -1319,7 +1293,7 @@ function resetMaterialForm() {
     renderMaterialArticlesPicker();
     document.querySelector("#materialFormTitle").textContent = "上传响应文件 / 模板（支持批量多文件）";
     document.querySelector("#materialCurrentFile").textContent = "";
-    showMessage(document.querySelector("#materialMessage"), "");
+    showMessage(document.querySelector("#materialModalMessage"), "");
 }
 
 function fillMaterialForm(material) {
@@ -1335,18 +1309,18 @@ function fillMaterialForm(material) {
     state.selectedMaterialArticleIds = new Set((material.article_ids || []).map((id) => Number(id)));
     renderMaterialArticlesPicker();
     document.querySelector("#materialFileInput").value = "";
-    document.querySelector("#materialFormTitle").textContent = `编辑资料 #${material.id}`;
+    document.querySelector("#materialFormTitle").textContent = `编辑资料：${material.title}`;
     document.querySelector("#materialCurrentFile").textContent = `当前文件：${material.original_name}（${formatFileSize(material.file_size)}）`;
-    showMessage(document.querySelector("#materialMessage"), "");
-    form.scrollIntoView({ behavior: "smooth", block: "start" });
+    showMessage(document.querySelector("#materialModalMessage"), "");
+    openModal("materialModal");
 }
 
 async function loadMaterials() {
-    const status = document.querySelector("#materialStatusFilter").value;
+    const status = document.querySelector("#materialStatusFilter")?.value || "";
+    const cat = document.querySelector("#materialCategoryFilter")?.value || "";
     const params = new URLSearchParams();
-    if (status) {
-        params.set("status", status);
-    }
+    if (status) params.set("status", status);
+    if (cat) params.set("category", cat);
     const data = await request(`/api/admin/materials?${params.toString()}`);
     state.materials = data.materials || [];
     renderMaterialRows();
@@ -1354,11 +1328,16 @@ async function loadMaterials() {
 
 function renderMaterialRows() {
     const rows = document.querySelector("#materialRows");
-    if (!state.materials.length) {
-        rows.innerHTML = '<tr><td colspan="6">暂无响应文件，请在上方表单上传。</td></tr>';
+    if (!rows) return;
+    const kw = (document.querySelector("#materialKeywordSearch")?.value || "").trim().toLowerCase();
+    const list = kw
+        ? state.materials.filter((m) => `${m.title} ${m.original_name} ${m.project_name || ""}`.toLowerCase().includes(kw))
+        : state.materials;
+    if (!list.length) {
+        rows.innerHTML = '<tr><td colspan="6">暂无响应文件，点击右上角“+ 上传响应文件 / 模板”添加。</td></tr>';
         return;
     }
-    rows.innerHTML = state.materials.map((item) => {
+    rows.innerHTML = list.map((item) => {
         const linked = item.linked_articles || [];
         const linksHtml = linked.map((a) =>
             `<a href="article.html?id=${a.id}" target="_blank" rel="noopener">${escapeHtml(a.title)}</a>`
@@ -1387,39 +1366,171 @@ function renderMaterialRows() {
     }).join("");
 }
 
-function populateSubmissionArticleFilter() {
-    const select = document.querySelector("#submissionArticleFilter");
-    if (!select) {
+document.querySelector("#openUploadMaterialModalBtn")?.addEventListener("click", async () => {
+    if (!state.articles.length) {
+        await loadArticles().catch(() => {});
+    }
+    resetMaterialForm();
+    openModal("materialModal");
+});
+
+document.querySelector("#materialArticlesPicker").addEventListener("change", (event) => {
+    const aid = Number(event.target.dataset.matArticleId);
+    if (!aid) return;
+    if (event.target.checked) {
+        state.selectedMaterialArticleIds.add(aid);
+    } else {
+        state.selectedMaterialArticleIds.delete(aid);
+    }
+});
+
+document.querySelector("#materialArticlesSearch").addEventListener("input", renderMaterialArticlesPicker);
+document.querySelector("#selectAllArticlesBtn").addEventListener("click", () => {
+    state.articles.filter((a) => a.category === "auction").forEach((a) => state.selectedMaterialArticleIds.add(Number(a.id)));
+    renderMaterialArticlesPicker();
+});
+document.querySelector("#clearAllArticlesBtn").addEventListener("click", () => {
+    state.selectedMaterialArticleIds = new Set();
+    renderMaterialArticlesPicker();
+});
+
+document.querySelector("#articleMaterialsPicker").addEventListener("change", (event) => {
+    const mid = Number(event.target.dataset.artMaterialId);
+    if (!mid) return;
+    if (event.target.checked) {
+        state.selectedArticleMaterialIds.add(mid);
+    } else {
+        state.selectedArticleMaterialIds.delete(mid);
+    }
+});
+document.querySelector("#articleMaterialsSearch").addEventListener("input", renderArticleMaterialsPicker);
+
+document.querySelector("#materialForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const modalMsg = document.querySelector("#materialModalMessage");
+    const listMsg = document.querySelector("#materialMessage");
+    const submitBtn = form.querySelector('button[type="submit"]');
+    const id = form.elements.id.value;
+    const fileInput = document.querySelector("#materialFileInput");
+    const files = Array.from(fileInput.files || []);
+    const titleVal = form.elements.title.value.trim();
+
+    if (!id && !files.length) {
+        showMessage(modalMsg, "请选择至少一个要上传的响应文件。", true);
         return;
     }
+    if (id && !titleVal) {
+        showMessage(modalMsg, "编辑资料时请填写资料名称。", true);
+        return;
+    }
+    const totalSize = files.reduce((sum, f) => sum + f.size, 0);
+    if (totalSize > 20 * 1024 * 1024) {
+        showMessage(modalMsg, "单次上传文件总大小不能超过 20MB，请分批上传。", true);
+        return;
+    }
+
+    const formData = new FormData();
+    formData.append("title", titleVal);
+    formData.append("project_name", form.elements.project_name.value.trim());
+    formData.append("category", form.elements.category.value);
+    formData.append("status", form.elements.status.value);
+    formData.append("is_common", document.querySelector("#materialIsCommon").checked ? "1" : "0");
+    formData.append("article_ids", Array.from(state.selectedMaterialArticleIds).join(","));
+    formData.append("sort_order", form.elements.sort_order.value || "0");
+    formData.append("summary", form.elements.summary.value.trim());
+    files.forEach((f) => formData.append("files", f, f.name));
+
+    submitBtn.disabled = true;
+    showMessage(modalMsg, files.length > 1 ? `正在批量上传 ${files.length} 个文件，请稍候...` : "正在上传保存，请稍候...");
+    try {
+        const response = await fetch(id ? `/api/admin/materials/${id}` : "/api/admin/materials", {
+            method: "POST",
+            credentials: "same-origin",
+            body: formData,
+        });
+        const data = await response.json();
+        if (!response.ok || data.ok === false) {
+            throw new Error(data.message || "保存失败");
+        }
+        resetMaterialForm();
+        closeModal("materialModal");
+        const countText = data.count && data.count > 1 ? `已批量上传 ${data.count} 份资料` : "资料已保存";
+        showMessage(listMsg, `${countText}，已上架文件会立即生效。`);
+        await loadMaterials();
+    } catch (error) {
+        showMessage(modalMsg, error.message, true);
+    } finally {
+        submitBtn.disabled = false;
+    }
+});
+
+document.querySelector("#materialStatusFilter").addEventListener("change", loadMaterials);
+document.querySelector("#materialCategoryFilter")?.addEventListener("change", loadMaterials);
+document.querySelector("#materialKeywordSearch")?.addEventListener("input", renderMaterialRows);
+document.querySelector("#refreshMaterialsBtn").addEventListener("click", loadMaterials);
+
+document.querySelector("#materialRows").addEventListener("click", async (event) => {
+    const message = document.querySelector("#materialMessage");
+    const editId = event.target.dataset.editMaterial;
+    const toggleId = event.target.dataset.toggleMaterial;
+    const deleteId = event.target.dataset.deleteMaterial;
+
+    if (editId) {
+        if (!state.articles.length) {
+            await loadArticles().catch(() => {});
+        }
+        const material = state.materials.find((m) => String(m.id) === editId);
+        if (material) fillMaterialForm(material);
+        return;
+    }
+    if (toggleId) {
+        const nextStatus = event.target.dataset.nextStatus;
+        try {
+            await request(`/api/admin/materials/${toggleId}`, {
+                method: "PUT",
+                body: JSON.stringify({ status: nextStatus }),
+            });
+            showMessage(message, nextStatus === "published" ? "资料已上架。" : "资料已下架。");
+            await loadMaterials();
+        } catch (error) {
+            showMessage(message, error.message, true);
+        }
+        return;
+    }
+    if (deleteId && confirm("确定删除这份资料及服务器文件吗？")) {
+        try {
+            await request(`/api/admin/materials/${deleteId}`, { method: "DELETE" });
+            showMessage(message, "资料已删除。");
+            await loadMaterials();
+        } catch (error) {
+            showMessage(message, error.message, true);
+        }
+    }
+});
+
+// ==================== 报名材料审阅 ====================
+function populateSubmissionArticleFilter() {
+    const select = document.querySelector("#submissionArticleFilter");
+    if (!select) return;
     const prev = select.value;
     const candidates = state.articles.filter((a) => a.category === "auction" || a.category === "investment");
     select.innerHTML = '<option value="">全部公告 / 项目</option>' + candidates.map((a) =>
         `<option value="${a.id}">[${categoryLabels[a.category] || a.category}] ${escapeHtml(a.title)} (${formatDate(a.published_at)})</option>`
     ).join("");
-    if (prev) {
-        select.value = prev;
-    }
+    if (prev) select.value = prev;
 }
 
 function updateSubmissionExportHref() {
     const btn = document.querySelector("#exportSubmissionsBtn");
-    if (!btn) {
-        return;
-    }
+    if (!btn) return;
     const params = new URLSearchParams();
-    const aid = document.querySelector("#submissionArticleFilter").value;
-    const st = document.querySelector("#submissionStatusFilter").value;
-    const q = document.querySelector("#submissionSearch").value.trim();
-    if (aid) {
-        params.set("article_id", aid);
-    }
-    if (st) {
-        params.set("status", st);
-    }
-    if (q) {
-        params.set("q", q);
-    }
+    const aid = document.querySelector("#submissionArticleFilter")?.value || "";
+    const st = document.querySelector("#submissionStatusFilter")?.value || "";
+    const q = (document.querySelector("#submissionSearch")?.value || "").trim();
+    if (aid) params.set("article_id", aid);
+    if (st) params.set("status", st);
+    if (q) params.set("q", q);
     const qs = params.toString();
     btn.href = qs ? `/api/admin/submissions/export.zip?${qs}` : "/api/admin/submissions/export.zip";
 }
@@ -1429,24 +1540,16 @@ async function loadSubmissions() {
     const aid = document.querySelector("#submissionArticleFilter")?.value || "";
     const st = document.querySelector("#submissionStatusFilter")?.value || "";
     const q = (document.querySelector("#submissionSearch")?.value || "").trim();
-    if (aid) {
-        params.set("article_id", aid);
-    }
-    if (st) {
-        params.set("status", st);
-    }
-    if (q) {
-        params.set("q", q);
-    }
+    if (aid) params.set("article_id", aid);
+    if (st) params.set("status", st);
+    if (q) params.set("q", q);
     updateSubmissionExportHref();
     const data = await request(`/api/admin/submissions?${params.toString()}`);
     state.submissions = data.submissions || [];
     const counts = data.counts || {};
-    const badge = document.querySelector("#pendingSubmissionsBadge");
-    if (badge) {
-        badge.textContent = String(counts.submitted || 0);
-        badge.classList.toggle("hidden", !counts.submitted);
-    }
+    state.todoCounts.submissions = counts.submitted || 0;
+    syncTodoBadgesAndDashboard();
+
     const summary = document.querySelector("#submissionSummary");
     if (summary) {
         summary.innerHTML = `
@@ -1460,9 +1563,7 @@ async function loadSubmissions() {
 
 function renderSubmissionRows() {
     const rows = document.querySelector("#submissionRows");
-    if (!rows) {
-        return;
-    }
+    if (!rows) return;
     if (!state.submissions.length) {
         rows.innerHTML = '<tr><td colspan="7">暂无匹配的报名材料。</td></tr>';
         return;
@@ -1487,20 +1588,58 @@ function renderSubmissionRows() {
     `).join("");
 }
 
-async function loadMembers() {
-    const status = document.querySelector("#memberStatusFilter").value;
-    const params = new URLSearchParams();
-    if (status) {
-        params.set("status", status);
+document.querySelector("#submissionArticleFilter").addEventListener("change", loadSubmissions);
+document.querySelector("#submissionStatusFilter").addEventListener("change", loadSubmissions);
+document.querySelector("#submissionSearch").addEventListener("input", loadSubmissions);
+document.querySelector("#refreshSubmissionsBtn").addEventListener("click", loadSubmissions);
+
+document.querySelector("#submissionRows").addEventListener("click", async (event) => {
+    const message = document.querySelector("#submissionMessage");
+    const approveId = event.target.dataset.approveSub;
+    const rejectId = event.target.dataset.rejectSub;
+    const deleteId = event.target.dataset.deleteSub;
+    try {
+        if (approveId) {
+            await request(`/api/admin/submissions/${approveId}`, {
+                method: "PUT",
+                body: JSON.stringify({ status: "approved", review_note: "" }),
+            });
+            showMessage(message, "已标记该报名材料为合格。");
+            await loadSubmissions();
+            return;
+        }
+        if (rejectId) {
+            const note = prompt("请输入需补充或修改的意见（会展示给提交人）：", "");
+            if (note === null) return;
+            await request(`/api/admin/submissions/${rejectId}`, {
+                method: "PUT",
+                body: JSON.stringify({ status: "rejected", review_note: note.trim() }),
+            });
+            showMessage(message, "已标记为需补充并保存反馈意见。");
+            await loadSubmissions();
+            return;
+        }
+        if (deleteId && confirm("确定删除这条报名材料及服务器文件吗？")) {
+            await request(`/api/admin/submissions/${deleteId}`, { method: "DELETE" });
+            showMessage(message, "报名材料已删除。");
+            await loadSubmissions();
+        }
+    } catch (error) {
+        showMessage(message, error.message, true);
     }
+});
+
+// ==================== 竞买人员审核与下载日志（Tab 分离 + 新增账号弹窗） ====================
+async function loadMembers() {
+    const status = document.querySelector("#memberStatusFilter")?.value || "";
+    const params = new URLSearchParams();
+    if (status) params.set("status", status);
     const data = await request(`/api/admin/users?${params.toString()}`);
     state.members = data.users || [];
     const counts = data.counts || {};
-    const badge = document.querySelector("#pendingUsersBadge");
-    if (badge) {
-        badge.textContent = String(counts.pending || 0);
-        badge.classList.toggle("hidden", !counts.pending);
-    }
+    state.todoCounts.members = counts.pending || 0;
+    syncTodoBadgesAndDashboard();
+
     const summary = document.querySelector("#memberSummary");
     if (summary) {
         summary.innerHTML = `
@@ -1515,11 +1654,16 @@ async function loadMembers() {
 
 function renderMemberRows() {
     const rows = document.querySelector("#memberRows");
-    if (!state.members.length) {
+    if (!rows) return;
+    const kw = (document.querySelector("#memberKeywordSearch")?.value || "").trim().toLowerCase();
+    const list = kw
+        ? state.members.filter((u) => `${u.display_name || ""} ${u.company || ""} ${u.phone || ""} ${u.username || ""}`.toLowerCase().includes(kw))
+        : state.members;
+    if (!list.length) {
         rows.innerHTML = '<tr><td colspan="6">暂无匹配的人员账号。</td></tr>';
         return;
     }
-    rows.innerHTML = state.members.map((u) => `
+    rows.innerHTML = list.map((u) => `
         <tr>
             <td><strong>${escapeHtml(u.display_name || u.username)}</strong><br><span class="field-note">${escapeHtml(u.company || "-")}</span></td>
             <td>${escapeHtml(u.phone || u.username)}${u.phone && u.phone !== u.username ? `<br><span class="field-note">账号：${escapeHtml(u.username)}</span>` : ""}</td>
@@ -1543,6 +1687,7 @@ async function loadDownloadLogs() {
     const data = await request("/api/admin/download-logs?limit=100");
     state.downloadLogs = data.logs || [];
     const rows = document.querySelector("#downloadLogRows");
+    if (!rows) return;
     if (!state.downloadLogs.length) {
         rows.innerHTML = '<tr><td colspan="5">暂无文件下载记录。</td></tr>';
         return;
@@ -1558,202 +1703,22 @@ async function loadDownloadLogs() {
     `).join("");
 }
 
-document.querySelector("#materialArticlesPicker").addEventListener("change", (event) => {
-    const aid = Number(event.target.dataset.matArticleId);
-    if (!aid) {
-        return;
-    }
-    if (event.target.checked) {
-        state.selectedMaterialArticleIds.add(aid);
-    } else {
-        state.selectedMaterialArticleIds.delete(aid);
-    }
-});
-
-document.querySelector("#materialArticlesSearch").addEventListener("input", renderMaterialArticlesPicker);
-document.querySelector("#selectAllArticlesBtn").addEventListener("click", () => {
-    state.articles.filter((a) => a.category === "auction").forEach((a) => state.selectedMaterialArticleIds.add(Number(a.id)));
-    renderMaterialArticlesPicker();
-});
-document.querySelector("#clearAllArticlesBtn").addEventListener("click", () => {
-    state.selectedMaterialArticleIds = new Set();
-    renderMaterialArticlesPicker();
-});
-
-document.querySelector("#articleMaterialsPicker").addEventListener("change", (event) => {
-    const mid = Number(event.target.dataset.artMaterialId);
-    if (!mid) {
-        return;
-    }
-    if (event.target.checked) {
-        state.selectedArticleMaterialIds.add(mid);
-    } else {
-        state.selectedArticleMaterialIds.delete(mid);
-    }
-});
-document.querySelector("#articleMaterialsSearch").addEventListener("input", renderArticleMaterialsPicker);
-
-document.querySelector("#materialForm").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const message = document.querySelector("#materialMessage");
-    const submitBtn = form.querySelector('button[type="submit"]');
-    const id = form.elements.id.value;
-    const fileInput = document.querySelector("#materialFileInput");
-    const files = Array.from(fileInput.files || []);
-    const titleVal = form.elements.title.value.trim();
-
-    if (!id && !files.length) {
-        showMessage(message, "请选择至少一个要上传的响应文件。", true);
-        return;
-    }
-    if (id && !titleVal) {
-        showMessage(message, "编辑资料时请填写资料名称。", true);
-        return;
-    }
-    const totalSize = files.reduce((sum, f) => sum + f.size, 0);
-    if (totalSize > 20 * 1024 * 1024) {
-        showMessage(message, "单次上传文件总大小不能超过 20MB，请分批上传。", true);
-        return;
-    }
-
-    const formData = new FormData();
-    formData.append("title", titleVal);
-    formData.append("project_name", form.elements.project_name.value.trim());
-    formData.append("category", form.elements.category.value);
-    formData.append("status", form.elements.status.value);
-    formData.append("is_common", document.querySelector("#materialIsCommon").checked ? "1" : "0");
-    formData.append("article_ids", Array.from(state.selectedMaterialArticleIds).join(","));
-    formData.append("sort_order", form.elements.sort_order.value || "0");
-    formData.append("summary", form.elements.summary.value.trim());
-    files.forEach((f) => formData.append("files", f, f.name));
-
-    submitBtn.disabled = true;
-    showMessage(message, files.length > 1 ? `正在批量上传 ${files.length} 个文件，请稍候...` : "正在上传保存，请稍候...");
-    try {
-        const response = await fetch(id ? `/api/admin/materials/${id}` : "/api/admin/materials", {
-            method: "POST",
-            credentials: "same-origin",
-            body: formData,
-        });
-        const data = await response.json();
-        if (!response.ok || data.ok === false) {
-            throw new Error(data.message || "保存失败");
-        }
-        resetMaterialForm();
-        const countText = data.count && data.count > 1 ? `已批量上传 ${data.count} 份资料` : "资料已保存";
-        showMessage(message, `${countText}，已上架文件会立即生效。`);
-        await loadMaterials();
-    } catch (error) {
-        showMessage(message, error.message, true);
-    } finally {
-        submitBtn.disabled = false;
-    }
-});
-
-document.querySelector("#submissionArticleFilter").addEventListener("change", loadSubmissions);
-document.querySelector("#submissionStatusFilter").addEventListener("change", loadSubmissions);
-document.querySelector("#submissionSearch").addEventListener("input", loadSubmissions);
-document.querySelector("#refreshSubmissionsBtn").addEventListener("click", loadSubmissions);
-
-document.querySelector("#submissionRows").addEventListener("click", async (event) => {
-    const message = document.querySelector("#submissionMessage");
-    const approveId = event.target.dataset.approveSub;
-    const rejectId = event.target.dataset.rejectSub;
-    const deleteId = event.target.dataset.deleteSub;
-    try {
-        if (approveId) {
-            await request(`/api/admin/submissions/${approveId}`, {
-                method: "PUT",
-                body: JSON.stringify({ status: "approved", review_note: "" }),
-            });
-            showMessage(message, "已标记该报名材料为合格。");
-            await loadSubmissions();
-            return;
-        }
-        if (rejectId) {
-            const note = prompt("请输入需补充或修改的意见（会展示给提交人）：", "");
-            if (note === null) {
-                return;
-            }
-            await request(`/api/admin/submissions/${rejectId}`, {
-                method: "PUT",
-                body: JSON.stringify({ status: "rejected", review_note: note.trim() }),
-            });
-            showMessage(message, "已标记为需补充并保存反馈意见。");
-            await loadSubmissions();
-            return;
-        }
-        if (deleteId && confirm("确定删除这条报名材料及服务器文件吗？")) {
-            await request(`/api/admin/submissions/${deleteId}`, { method: "DELETE" });
-            showMessage(message, "报名材料已删除。");
-            await loadSubmissions();
-        }
-    } catch (error) {
-        showMessage(message, error.message, true);
-    }
-});
-
-document.querySelector("#resetMaterialFormBtn").addEventListener("click", resetMaterialForm);
-document.querySelector("#materialStatusFilter").addEventListener("change", loadMaterials);
-document.querySelector("#refreshMaterialsBtn").addEventListener("click", loadMaterials);
-
-document.querySelector("#materialRows").addEventListener("click", async (event) => {
-    const message = document.querySelector("#materialMessage");
-    const editId = event.target.dataset.editMaterial;
-    const toggleId = event.target.dataset.toggleMaterial;
-    const deleteId = event.target.dataset.deleteMaterial;
-
-    if (editId) {
-        const item = state.materials.find((m) => String(m.id) === editId);
-        if (item) {
-            fillMaterialForm(item);
-        }
-        return;
-    }
-    if (toggleId) {
-        try {
-            await request(`/api/admin/materials/${toggleId}`, {
-                method: "PUT",
-                body: JSON.stringify({ status: event.target.dataset.nextStatus }),
-            });
-            showMessage(message, "资料状态已更新。");
-            await loadMaterials();
-        } catch (error) {
-            showMessage(message, error.message, true);
-        }
-        return;
-    }
-    if (deleteId && confirm("确定删除这份资料及服务器文件吗？")) {
-        try {
-            await request(`/api/admin/materials/${deleteId}`, { method: "DELETE" });
-            showMessage(message, "资料已删除。");
-            await loadMaterials();
-        } catch (error) {
-            showMessage(message, error.message, true);
-        }
-    }
-});
-
 document.querySelector("#memberStatusFilter").addEventListener("change", loadMembers);
-document.querySelector("#refreshMembersBtn").addEventListener("click", () => {
-    loadMembers();
-    loadDownloadLogs();
-});
+document.querySelector("#memberKeywordSearch")?.addEventListener("input", renderMemberRows);
+document.querySelector("#refreshMembersBtn").addEventListener("click", loadMembers);
 document.querySelector("#refreshLogsBtn").addEventListener("click", loadDownloadLogs);
 
-document.querySelector("#toggleCreateMemberBtn").addEventListener("click", () => {
-    document.querySelector("#createMemberCard").classList.toggle("hidden");
-});
-document.querySelector("#cancelCreateMemberBtn").addEventListener("click", () => {
-    document.querySelector("#createMemberCard").classList.add("hidden");
-    document.querySelector("#createMemberForm").reset();
+document.querySelector("#openCreateMemberModalBtn")?.addEventListener("click", () => {
+    document.querySelector("#createMemberForm")?.reset();
+    showMessage(document.querySelector("#createMemberModalMsg"), "");
+    openModal("createMemberModal");
 });
 
 document.querySelector("#createMemberForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    const message = document.querySelector("#memberMessage");
+    const modalMsg = document.querySelector("#createMemberModalMsg");
+    const listMsg = document.querySelector("#memberMessage");
     try {
         await request("/api/admin/users", {
             method: "POST",
@@ -1767,11 +1732,11 @@ document.querySelector("#createMemberForm").addEventListener("submit", async (ev
             }),
         });
         form.reset();
-        document.querySelector("#createMemberCard").classList.add("hidden");
-        showMessage(message, "账号已创建并直接启用。");
+        closeModal("createMemberModal");
+        showMessage(listMsg, "账号已创建并直接启用。");
         await loadMembers();
     } catch (error) {
-        showMessage(message, error.message, true);
+        showMessage(modalMsg, error.message, true);
     }
 });
 
@@ -1795,9 +1760,7 @@ document.querySelector("#memberRows").addEventListener("click", async (event) =>
         }
         if (rejectId) {
             const note = prompt("请输入驳回原因（可选）：", "");
-            if (note === null) {
-                return;
-            }
+            if (note === null) return;
             await request(`/api/admin/users/${rejectId}`, {
                 method: "PUT",
                 body: JSON.stringify({ status: "rejected", review_note: note.trim() }),
@@ -1817,9 +1780,7 @@ document.querySelector("#memberRows").addEventListener("click", async (event) =>
         }
         if (resetPwdId) {
             const nextPwd = prompt("请输入新密码（至少 8 位，同时包含字母和数字）：");
-            if (!nextPwd) {
-                return;
-            }
+            if (!nextPwd) return;
             await request(`/api/admin/users/${resetPwdId}`, {
                 method: "PUT",
                 body: JSON.stringify({ new_password: nextPwd.trim() }),
@@ -1837,27 +1798,28 @@ document.querySelector("#memberRows").addEventListener("click", async (event) =>
     }
 });
 
+// ==================== 缴费与公告授权（3 Tab 分离 + 手动开通弹窗） ====================
 function populatePaymentSelectors() {
     const artFilter = document.querySelector("#paymentArticleFilter");
+    const accArtFilter = document.querySelector("#accessArticleFilter");
     const grantArt = document.querySelector("#grantArticleSelect");
     const grantUser = document.querySelector("#grantUserSelect");
     const candidates = state.articles.filter((a) => a.category === "auction" || a.category === "investment");
     const opts = candidates.map((a) =>
         `<option value="${a.id}">[${categoryLabels[a.category] || a.category}] ${escapeHtml(a.title)} (${formatDate(a.published_at)})</option>`
     ).join("");
-    if (artFilter) {
-        const prev = artFilter.value;
-        artFilter.innerHTML = '<option value="">全部公告</option>' + opts;
-        if (prev) {
-            artFilter.value = prev;
-        }
-    }
+
+    [artFilter, accArtFilter].forEach((sel) => {
+        if (!sel) return;
+        const prev = sel.value;
+        sel.innerHTML = '<option value="">全部公告</option>' + opts;
+        if (prev) sel.value = prev;
+    });
+
     if (grantArt) {
         const prev = grantArt.value;
         grantArt.innerHTML = '<option value="">请选择公告</option>' + opts;
-        if (prev) {
-            grantArt.value = prev;
-        }
+        if (prev) grantArt.value = prev;
     }
     if (grantUser) {
         const prev = grantUser.value;
@@ -1865,18 +1827,14 @@ function populatePaymentSelectors() {
         grantUser.innerHTML = '<option value="">请选择用户</option>' + activeMembers.map((u) =>
             `<option value="${u.id}">${escapeHtml(u.display_name || u.username)} · ${escapeHtml(u.company || "-")} (${escapeHtml(u.phone || u.username)})</option>`
         ).join("");
-        if (prev) {
-            grantUser.value = prev;
-        }
+        if (prev) grantUser.value = prev;
     }
 }
 
 async function loadPaymentSettings() {
     const data = await request("/api/admin/payment-settings");
     const form = document.querySelector("#paymentSettingsForm");
-    if (!form || !data.settings) {
-        return;
-    }
+    if (!form || !data.settings) return;
     form.elements.default_fee_amount.value = data.settings.default_fee_amount || "";
     form.elements.default_fee_note.value = data.settings.default_fee_note || "";
     form.elements.payment_qr_image.value = data.settings.payment_qr_image || "";
@@ -1887,23 +1845,15 @@ async function loadPayments() {
     const aid = document.querySelector("#paymentArticleFilter")?.value || "";
     const st = document.querySelector("#paymentStatusFilter")?.value || "";
     const q = (document.querySelector("#paymentSearch")?.value || "").trim();
-    if (aid) {
-        params.set("article_id", aid);
-    }
-    if (st) {
-        params.set("status", st);
-    }
-    if (q) {
-        params.set("q", q);
-    }
+    if (aid) params.set("article_id", aid);
+    if (st) params.set("status", st);
+    if (q) params.set("q", q);
     const data = await request(`/api/admin/payments?${params.toString()}`);
     state.payments = data.payments || [];
     const counts = data.counts || {};
-    const badge = document.querySelector("#pendingPaymentsBadge");
-    if (badge) {
-        badge.textContent = String(counts.pending || 0);
-        badge.classList.toggle("hidden", !counts.pending);
-    }
+    state.todoCounts.payments = counts.pending || 0;
+    syncTodoBadgesAndDashboard();
+
     const summary = document.querySelector("#paymentSummary");
     if (summary) {
         summary.innerHTML = `
@@ -1917,9 +1867,7 @@ async function loadPayments() {
 
 function renderPaymentRows() {
     const rows = document.querySelector("#paymentRows");
-    if (!rows) {
-        return;
-    }
+    if (!rows) return;
     if (!state.payments.length) {
         rows.innerHTML = '<tr><td colspan="7">暂无缴费凭证记录。</td></tr>';
         return;
@@ -1949,20 +1897,14 @@ function renderPaymentRows() {
 
 async function loadAccessList() {
     const params = new URLSearchParams();
-    const aid = document.querySelector("#paymentArticleFilter")?.value || "";
-    const q = (document.querySelector("#paymentSearch")?.value || "").trim();
-    if (aid) {
-        params.set("article_id", aid);
-    }
-    if (q) {
-        params.set("q", q);
-    }
+    const aid = document.querySelector("#accessArticleFilter")?.value || "";
+    const q = (document.querySelector("#accessSearch")?.value || "").trim();
+    if (aid) params.set("article_id", aid);
+    if (q) params.set("q", q);
     const data = await request(`/api/admin/article-access?${params.toString()}`);
     state.accessList = data.access_list || [];
     const rows = document.querySelector("#accessRows");
-    if (!rows) {
-        return;
-    }
+    if (!rows) return;
     if (!state.accessList.length) {
         rows.innerHTML = '<tr><td colspan="5">暂无已开通的公告授权记录。</td></tr>';
         return;
@@ -1999,9 +1941,7 @@ document.querySelector("#paymentSettingsForm").addEventListener("submit", async 
 
 document.querySelector("#paymentQrUpload").addEventListener("change", async (event) => {
     const file = event.target.files[0];
-    if (!file) {
-        return;
-    }
+    if (!file) return;
     const msg = document.querySelector("#paymentSettingsMsg");
     showMessage(msg, "收款码上传中...");
     try {
@@ -2015,18 +1955,19 @@ document.querySelector("#paymentQrUpload").addEventListener("change", async (eve
     }
 });
 
-document.querySelector("#paymentArticleFilter").addEventListener("change", () => {
-    loadPayments();
-    loadAccessList();
-});
+document.querySelector("#paymentArticleFilter").addEventListener("change", loadPayments);
 document.querySelector("#paymentStatusFilter").addEventListener("change", loadPayments);
-document.querySelector("#paymentSearch").addEventListener("input", () => {
-    loadPayments();
-    loadAccessList();
-});
-document.querySelector("#refreshPaymentsBtn").addEventListener("click", () => {
-    loadPayments();
-    loadAccessList();
+document.querySelector("#paymentSearch").addEventListener("input", loadPayments);
+document.querySelector("#refreshPaymentsBtn").addEventListener("click", loadPayments);
+
+document.querySelector("#accessArticleFilter")?.addEventListener("change", loadAccessList);
+document.querySelector("#accessSearch")?.addEventListener("input", loadAccessList);
+document.querySelector("#refreshAccessBtn")?.addEventListener("click", loadAccessList);
+
+document.querySelector("#openManualGrantModalBtn")?.addEventListener("click", async () => {
+    await Promise.all([loadArticles(), loadMembers()]).then(populatePaymentSelectors).catch(() => {});
+    showMessage(document.querySelector("#grantModalMessage"), "");
+    openModal("manualGrantModal");
 });
 
 document.querySelector("#paymentRows").addEventListener("click", async (event) => {
@@ -2046,9 +1987,7 @@ document.querySelector("#paymentRows").addEventListener("click", async (event) =
         }
         if (rejectId) {
             const note = prompt("请输入驳回原因（会展示给提交人）：", "未核对到对应到账记录，请核对后重新上传");
-            if (note === null) {
-                return;
-            }
+            if (note === null) return;
             await request(`/api/admin/payments/${rejectId}`, {
                 method: "PUT",
                 body: JSON.stringify({ status: "rejected", review_note: note.trim() }),
@@ -2057,7 +1996,7 @@ document.querySelector("#paymentRows").addEventListener("click", async (event) =
             await loadPayments();
             return;
         }
-        if (deleteId && confirm("确定删除这条缴费记录吗？（已开通的授权请在下方名单撤销）")) {
+        if (deleteId && confirm("确定删除这条缴费记录吗？（已开通的授权请在“已开通授权名单”中撤销）")) {
             await request(`/api/admin/payments/${deleteId}`, { method: "DELETE" });
             showMessage(msg, "缴费记录已删除。");
             await loadPayments();
@@ -2070,7 +2009,8 @@ document.querySelector("#paymentRows").addEventListener("click", async (event) =
 document.querySelector("#manualGrantForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    const msg = document.querySelector("#grantMessage");
+    const modalMsg = document.querySelector("#grantModalMessage");
+    const listMsg = document.querySelector("#grantMessage");
     try {
         await request("/api/admin/article-access", {
             method: "POST",
@@ -2081,18 +2021,17 @@ document.querySelector("#manualGrantForm").addEventListener("submit", async (eve
             }),
         });
         form.elements.note.value = "";
-        showMessage(msg, "已为该用户手动开通所选公告的竞买文件下载权限。");
+        closeModal("manualGrantModal");
+        showMessage(listMsg, "已为该用户手动开通所选公告的竞买文件下载权限。");
         await loadAccessList();
     } catch (error) {
-        showMessage(msg, error.message, true);
+        showMessage(modalMsg, error.message, true);
     }
 });
 
 document.querySelector("#accessRows").addEventListener("click", async (event) => {
     const accessId = event.target.dataset.revokeAccess;
-    if (!accessId || !confirm("确定撤销该用户对此公告的竞买文件下载权限吗？")) {
-        return;
-    }
+    if (!accessId || !confirm("确定撤销该用户对此公告的竞买文件下载权限吗？")) return;
     const msg = document.querySelector("#grantMessage");
     try {
         await request(`/api/admin/article-access/${accessId}`, { method: "DELETE" });
@@ -2103,7 +2042,7 @@ document.querySelector("#accessRows").addEventListener("click", async (event) =>
     }
 });
 
-// ==================== 房地产评估报告自动生成模块 ====================
+// ==================== 房地产评估报告中心（列表页 / 独立整页编辑 / 独立证照库 + 估价师弹窗） ====================
 const REPORT_ATT_GROUPS = ["site_photos", "client_license", "property_certs", "purchase_contracts"];
 const CN_YEAR_DIGITS = { "0": "0", "1": "一", "2": "二", "3": "三", "4": "四", "5": "五", "6": "六", "7": "七", "8": "八", "9": "九" };
 
@@ -2172,13 +2111,9 @@ function updateReportHeaderPreviews() {
 function calcRowAnnualRent(areaVal, priceVal, roundingMode) {
     const area = Number(areaVal);
     const price = Number(priceVal);
-    if (!Number.isFinite(area) || !Number.isFinite(price) || area <= 0 || price <= 0) {
-        return 0;
-    }
+    if (!Number.isFinite(area) || !Number.isFinite(price) || area <= 0 || price <= 0) return 0;
     const raw = Number((area * price * 365).toFixed(6));
-    if (roundingMode === "ceil") {
-        return Math.ceil(raw - 1e-9);
-    }
+    if (roundingMode === "ceil") return Math.ceil(raw - 1e-9);
     return Math.floor(raw + 0.5 + 1e-9);
 }
 
@@ -2209,8 +2144,7 @@ function addReportItemRow(item = {}) {
     const tbody = document.querySelector("#reportItemsBody");
     if (!tbody) return;
     const tr = document.createElement("tr");
-    const isManual = item.manual_rent ? "1" : "0";
-    tr.dataset.manualRent = isManual;
+    tr.dataset.manualRent = item.manual_rent ? "1" : "0";
     tr.innerHTML = `
         <td class="item-seq-cell" style="padding-top:14px;font-weight:700;color:var(--navy);">1</td>
         <td><input type="text" data-item-field="name" value="${escapeHtml(item.name || "")}" placeholder="如：国运花苑7号楼301室"></td>
@@ -2261,9 +2195,7 @@ function renderReportAttachmentGroup(group) {
     const listEl = document.querySelector(`[data-att-list="${group}"]`);
     const countEl = document.querySelector(`[data-att-count="${group}"]`);
     const items = state.reportAttachments[group] || [];
-    if (countEl) {
-        countEl.textContent = `${items.length} 张`;
-    }
+    if (countEl) countEl.textContent = `${items.length} 张`;
     if (!listEl) return;
     if (!items.length) {
         listEl.innerHTML = "";
@@ -2319,9 +2251,7 @@ async function uploadReportAttachmentFiles(group, fileList) {
             statusEl.textContent = `已成功上传 ${files.length} 张图片（当前共 ${state.reportAttachments[group].length} 张）。`;
         }
     } catch (error) {
-        if (statusEl) {
-            statusEl.textContent = `上传出错：${error.message}`;
-        }
+        if (statusEl) statusEl.textContent = `上传出错：${error.message}`;
         showMessage(document.querySelector("#reportFormMessage"), error.message, true);
     }
 }
@@ -2331,7 +2261,7 @@ function renderReportAppraiserCheckboxes(selectedIds = null) {
     if (!wrap) return;
     const activeAps = (state.reportPresets.appraisers || []).filter((ap) => ap.status === "active");
     if (!activeAps.length) {
-        wrap.innerHTML = '<span class="field-note">暂无可用注册估价师，请点击上方“管理机构与估价师证照库”添加。</span>';
+        wrap.innerHTML = '<span class="field-note">暂无可用注册估价师，请点击右上方“+ 新增/维护估价师”添加。</span>';
         return;
     }
     let chosenSet;
@@ -2357,9 +2287,7 @@ function renderReportPresetForms() {
     const orgForm = document.querySelector("#reportOrgPresetForm");
     if (orgForm) {
         ["org_name", "org_phone", "org_address", "org_credit_code", "org_legal_rep", "org_grade", "org_cert_no", "org_valid_from", "org_valid_to"].forEach((k) => {
-            if (orgForm.elements[k]) {
-                orgForm.elements[k].value = org[k] || "";
-            }
+            if (orgForm.elements[k]) orgForm.elements[k].value = org[k] || "";
         });
         const licImg = document.querySelector("#orgLicensePreview");
         if (licImg) {
@@ -2385,7 +2313,7 @@ function renderReportPresetForms() {
     if (apRows) {
         const list = state.reportPresets.appraisers || [];
         if (!list.length) {
-            apRows.innerHTML = '<tr><td colspan="5">暂无估价师记录。</td></tr>';
+            apRows.innerHTML = '<tr><td colspan="5">暂无估价师记录，点击右上角“+ 新增注册估价师”添加。</td></tr>';
         } else {
             apRows.innerHTML = list.map((ap) => `
                 <tr>
@@ -2412,6 +2340,7 @@ async function loadReportPresets() {
         org: data.org || {},
         appraisers: data.appraisers || [],
     };
+    state.reportPresetsLoaded = true;
     const tplSelect = document.querySelector('#reportBuilderForm select[name="template_type"]');
     if (tplSelect && state.reportPresets.templates.length) {
         const prev = tplSelect.value;
@@ -2433,13 +2362,14 @@ async function loadReportList() {
     state.reportNextSeq = data.next_seq || "001";
     state.reportCurrentYear = data.current_year || String(new Date().getFullYear());
     renderReportHistoryRows();
+    renderDashboardReports();
 }
 
 function renderReportHistoryRows() {
     const tbody = document.querySelector("#reportHistoryRows");
     if (!tbody) return;
     if (!state.reports.length) {
-        tbody.innerHTML = '<tr><td colspan="5">暂无已保存的评估报告记录，可在下方直接填写并导出第一份报告。</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="5">暂无已保存的评估报告记录，点击右上角“+ 新建评估报告”创建第一份报告。</td></tr>';
         return;
     }
     tbody.innerHTML = state.reports.map((r) => `
@@ -2465,6 +2395,45 @@ function renderReportHistoryRows() {
         </tr>
     `).join("");
 }
+
+function renderDashboardReports() {
+    const box = document.querySelector("#dashboardReportsList");
+    if (!box) return;
+    const latest = state.reports.slice(0, 5);
+    if (!latest.length) {
+        box.innerHTML = '<p class="field-note">暂无评估报告记录。</p>';
+        return;
+    }
+    box.innerHTML = `
+        <table class="article-table">
+            <thead><tr><th>报告编号 / 项目</th><th>年租金</th><th>操作</th></tr></thead>
+            <tbody>
+                ${latest.map((r) => `
+                    <tr>
+                        <td>
+                            <a href="javascript:void(0)" data-dash-edit-report="${r.id}" style="color:var(--navy);font-weight:700;">${escapeHtml(r.report_no)}</a>
+                            <br><span class="field-note">${escapeHtml(r.client_name || r.project_name)}</span>
+                        </td>
+                        <td>¥ ${escapeHtml(r.total_rent)}<br><span class="field-note">${escapeHtml(r.total_area)} ㎡</span></td>
+                        <td><a class="admin-btn success sm" href="/api/admin/reports/${r.id}/export.docx">下载 Word</a></td>
+                    </tr>
+                `).join("")}
+            </tbody>
+        </table>
+    `;
+}
+
+document.querySelector("#dashboardReportsList")?.addEventListener("click", async (event) => {
+    const editId = event.target.dataset.dashEditReport;
+    if (editId) {
+        try {
+            if (!state.reportPresetsLoaded) await loadReportPresets();
+            const data = await request(`/api/admin/reports/${editId}`);
+            fillReportBuilderForm(data.report, false);
+            switchView("report_editor");
+        } catch (_) {}
+    }
+});
 
 function resetReportBuilderForm() {
     const form = document.querySelector("#reportBuilderForm");
@@ -2501,6 +2470,15 @@ function resetReportBuilderForm() {
     showMessage(document.querySelector("#reportFormMessage"), "");
 }
 
+async function openNewReportEditor() {
+    if (!state.reportPresetsLoaded) {
+        await loadReportPresets().catch(() => {});
+    }
+    await loadReportList().catch(() => {});
+    resetReportBuilderForm();
+    switchView("report_editor");
+}
+
 function fillReportBuilderForm(rep, isCopy = false) {
     const form = document.querySelector("#reportBuilderForm");
     if (!form) return;
@@ -2528,9 +2506,7 @@ function fillReportBuilderForm(rep, isCopy = false) {
 
     const desc = rep.descriptions || {};
     ["desc_location", "desc_physical_basic", "desc_physical_maint", "desc_physical_facility", "desc_rights", "desc_summary"].forEach((k) => {
-        if (form.elements[k]) {
-            form.elements[k].value = desc[k] || "";
-        }
+        if (form.elements[k]) form.elements[k].value = desc[k] || "";
     });
 
     const tbody = document.querySelector("#reportItemsBody");
@@ -2555,19 +2531,6 @@ function fillReportBuilderForm(rep, isCopy = false) {
             : `正在编辑：${rep.report_no}`;
     }
     showMessage(document.querySelector("#reportFormMessage"), "");
-    document.querySelector("#reportBuilderCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
-}
-
-async function initReportsView() {
-    try {
-        await Promise.all([loadReportPresets(), loadReportList()]);
-        if (!state.reportInitialized) {
-            state.reportInitialized = true;
-            resetReportBuilderForm();
-        }
-    } catch (error) {
-        showMessage(document.querySelector("#reportListMessage"), error.message, true);
-    }
 }
 
 function collectReportFormPayload() {
@@ -2633,20 +2596,20 @@ async function saveReportAndMaybeExport(shouldExport = false) {
             showMessage(msg, `报告 ${saved.report_no} 已保存，正在下载 Word 文档...`);
             window.location.href = `/api/admin/reports/${saved.id}/export.docx`;
         } else {
-            showMessage(msg, `报告 ${saved.report_no} 已保存成功。`);
+            showMessage(msg, `报告 ${saved.report_no} 已保存成功！点击“返回报告列表”可回到总览。`);
         }
     } catch (error) {
         showMessage(msg, error.message, true);
     }
 }
 
-document.querySelector("#newReportBtn")?.addEventListener("click", () => {
-    resetReportBuilderForm();
-    document.querySelector("#reportBuilderCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
-});
+document.querySelector("#newReportBtn")?.addEventListener("click", () => openNewReportEditor());
+document.querySelector("#gotoReportPresetsBtn")?.addEventListener("click", () => switchView("report_presets"));
+document.querySelector("#backToReportsBtn")?.addEventListener("click", () => switchView("reports"));
+document.querySelector("#backToReportsBottomBtn")?.addEventListener("click", () => switchView("reports"));
 
 document.querySelector("#resetReportFormBtn")?.addEventListener("click", () => {
-    if (confirm("确定清空当前表单并重置为新建报告吗？")) {
+    if (confirm("确定清空当前表单并重置为空白报告吗？")) {
         resetReportBuilderForm();
     }
 });
@@ -2717,13 +2680,6 @@ document.querySelector("#fillSampleReportBtn")?.addEventListener("click", async 
     if (titleEl) titleEl.textContent = "新建评估报告（已填入国运花苑示例数据）";
 });
 
-document.querySelector("#toggleReportPresetsBtn")?.addEventListener("click", () => {
-    document.querySelector("#reportPresetsCard")?.classList.toggle("hidden");
-});
-document.querySelector("#closeReportPresetsBtn")?.addEventListener("click", () => {
-    document.querySelector("#reportPresetsCard")?.classList.add("hidden");
-});
-
 document.querySelector("#refreshReportsBtn")?.addEventListener("click", loadReportList);
 document.querySelector("#reportHistorySearch")?.addEventListener("input", loadReportList);
 
@@ -2750,9 +2706,7 @@ document.querySelector("#autoFillProjectNameBtn")?.addEventListener("click", () 
         return;
     }
     const target = document.querySelector("#reportProjectNameInput");
-    if (target) {
-        target.value = loc.endsWith("评估") ? loc : `${loc}市场租金价格评估`;
-    }
+    if (target) target.value = loc.endsWith("评估") ? loc : `${loc}市场租金价格评估`;
 });
 
 document.querySelector("#addReportItemRowBtn")?.addEventListener("click", () => addReportItemRow({}));
@@ -2806,9 +2760,7 @@ document.querySelector("#reportItemsBody")?.addEventListener("input", (event) =>
 document.querySelector("#reportItemsBody")?.addEventListener("click", (event) => {
     if (event.target.dataset.fillNocert) {
         const tr = event.target.closest("tr");
-        if (tr) {
-            tr.querySelector('[data-item-field="cert_no"]').value = "暂未办理产权证书";
-        }
+        if (tr) tr.querySelector('[data-item-field="cert_no"]').value = "暂未办理产权证书";
         return;
     }
     if (event.target.dataset.removeReportItem) {
@@ -2838,9 +2790,7 @@ document.querySelector("#generateReportDescBtn")?.addEventListener("click", asyn
         });
         const desc = data.descriptions || {};
         Object.entries(desc).forEach(([k, val]) => {
-            if (form.elements[k]) {
-                form.elements[k].value = val || "";
-            }
+            if (form.elements[k]) form.elements[k].value = val || "";
         });
         showMessage(msg, "已根据上方坐落与明细表生成第三部分“四、估价对象”标准初稿，可直接在此微调。");
     } catch (error) {
@@ -2859,7 +2809,7 @@ document.querySelectorAll("[data-att-input]").forEach((input) => {
     });
 });
 
-document.querySelector("#reportsPanel")?.addEventListener("click", (event) => {
+document.querySelector("#reportEditorPanel")?.addEventListener("click", (event) => {
     const moveDir = event.target.dataset.attMove;
     const rmFlag = event.target.dataset.attRm;
     const group = event.target.dataset.attGrp;
@@ -2889,9 +2839,7 @@ document.querySelector("#reportBuilderForm")?.addEventListener("submit", async (
 
 document.querySelector("#saveAndExportReportBtn")?.addEventListener("click", async () => {
     const form = document.querySelector("#reportBuilderForm");
-    if (form && !form.reportValidity()) {
-        return;
-    }
+    if (form && !form.reportValidity()) return;
     await saveReportAndMaybeExport(true);
 });
 
@@ -2902,13 +2850,17 @@ document.querySelector("#reportHistoryRows")?.addEventListener("click", async (e
     const msg = document.querySelector("#reportListMessage");
     try {
         if (editId) {
+            if (!state.reportPresetsLoaded) await loadReportPresets();
             const data = await request(`/api/admin/reports/${editId}`);
             fillReportBuilderForm(data.report, false);
+            switchView("report_editor");
             return;
         }
         if (copyId) {
+            if (!state.reportPresetsLoaded) await loadReportPresets();
             const data = await request(`/api/admin/reports/${copyId}`);
             fillReportBuilderForm(data.report, true);
+            switchView("report_editor");
             return;
         }
         if (delId && confirm("确定删除这条评估报告记录吗？")) {
@@ -2921,6 +2873,7 @@ document.querySelector("#reportHistoryRows")?.addEventListener("click", async (e
     }
 });
 
+// ==================== 机构双证 & 估价师弹窗维护 ====================
 document.querySelector("#reportOrgPresetForm")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -2932,13 +2885,10 @@ document.querySelector("#reportOrgPresetForm")?.addEventListener("submit", async
             fd.append(k, form.elements[k].value.trim());
         });
         const licFile = form.elements.org_license_file.files[0];
-        if (licFile) {
-            fd.append("org_license_file", await normalizeImageFile(licFile, 1800), licFile.name);
-        }
+        if (licFile) fd.append("org_license_file", await normalizeImageFile(licFile, 1800), licFile.name);
         const qualFile = form.elements.org_qual_file.files[0];
-        if (qualFile) {
-            fd.append("org_qual_file", await normalizeImageFile(qualFile, 1800), qualFile.name);
-        }
+        if (qualFile) fd.append("org_qual_file", await normalizeImageFile(qualFile, 1800), qualFile.name);
+
         const resp = await fetch("/api/admin/report-presets", {
             method: "POST",
             body: fd,
@@ -2957,24 +2907,29 @@ document.querySelector("#reportOrgPresetForm")?.addEventListener("submit", async
     }
 });
 
-function resetReportAppraiserForm() {
+function openAddAppraiserModal() {
     const form = document.querySelector("#reportAppraiserForm");
-    if (!form) return;
-    form.reset();
-    form.elements.id.value = "";
-    form.elements.sort_order.value = "50";
+    if (form) {
+        form.reset();
+        form.elements.id.value = "";
+        form.elements.sort_order.value = "50";
+    }
     const titleEl = document.querySelector("#reportAppraiserFormTitle");
     if (titleEl) titleEl.textContent = "新增注册估价师";
+    showMessage(document.querySelector("#appraiserModalMsg"), "");
+    openModal("appraiserModal");
 }
 
-document.querySelector("#resetAppraiserFormBtn")?.addEventListener("click", resetReportAppraiserForm);
+document.querySelector("#openAddAppraiserModalBtn")?.addEventListener("click", openAddAppraiserModal);
+document.querySelector("#quickAddAppraiserInEditorBtn")?.addEventListener("click", openAddAppraiserModal);
 
 document.querySelector("#reportAppraiserForm")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    const msg = document.querySelector("#reportAppraiserMsg");
+    const modalMsg = document.querySelector("#appraiserModalMsg");
+    const listMsg = document.querySelector("#reportAppraiserMsg");
     const apId = form.elements.id.value.trim();
-    showMessage(msg, "正在保存估价师证照信息...");
+    showMessage(modalMsg, "正在保存估价师证照信息...");
     try {
         const fd = new FormData();
         fd.append("name", form.elements.name.value.trim());
@@ -2982,9 +2937,8 @@ document.querySelector("#reportAppraiserForm")?.addEventListener("submit", async
         fd.append("sort_order", form.elements.sort_order.value || "50");
         fd.append("status", "active");
         const certFile = form.elements.cert_file.files[0];
-        if (certFile) {
-            fd.append("cert_file", await normalizeImageFile(certFile, 1800), certFile.name);
-        }
+        if (certFile) fd.append("cert_file", await normalizeImageFile(certFile, 1800), certFile.name);
+
         const url = apId ? `/api/admin/report-appraisers/${apId}` : "/api/admin/report-appraisers";
         const resp = await fetch(url, {
             method: "POST",
@@ -2995,11 +2949,11 @@ document.querySelector("#reportAppraiserForm")?.addEventListener("submit", async
         if (!resp.ok || data.ok === false) {
             throw new Error(data.message || "保存估价师失败");
         }
-        resetReportAppraiserForm();
+        closeModal("appraiserModal");
         await loadReportPresets();
-        showMessage(msg, "注册估价师证照库已更新。");
+        showMessage(listMsg, "注册估价师证照库已更新。");
     } catch (error) {
-        showMessage(msg, error.message, true);
+        showMessage(modalMsg, error.message, true);
     }
 });
 
@@ -3017,8 +2971,9 @@ document.querySelector("#reportAppraiserRows")?.addEventListener("click", async 
             form.elements.sort_order.value = String(ap.sort_order ?? 50);
             form.elements.cert_file.value = "";
             const titleEl = document.querySelector("#reportAppraiserFormTitle");
-            if (titleEl) titleEl.textContent = `正在编辑估价师：${ap.name}（不更换证书可留空文件框）`;
-            form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            if (titleEl) titleEl.textContent = `编辑估价师：${ap.name}（不换证书可留空）`;
+            showMessage(document.querySelector("#appraiserModalMsg"), "");
+            openModal("appraiserModal");
         }
         return;
     }
