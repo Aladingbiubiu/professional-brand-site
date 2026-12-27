@@ -2905,7 +2905,7 @@ document.querySelector("#fillSampleReportBtn")?.addEventListener("click", async 
     } catch (_) {}
     fillReportBuilderForm(sample, true);
     const titleEl = document.querySelector("#reportFormModeTitle");
-    if (titleEl) titleEl.textContent = "新建评估报告（已填入国运花苑示例数据）";
+    if (titleEl) titleEl.textContent = "新建评估报告（已填写示例数据）";
 });
 
 document.querySelector("#refreshReportsBtn")?.addEventListener("click", loadReportList);
@@ -3020,7 +3020,7 @@ document.querySelector("#generateReportDescBtn")?.addEventListener("click", asyn
         Object.entries(desc).forEach(([k, val]) => {
             if (form.elements[k]) form.elements[k].value = val || "";
         });
-        showMessage(msg, "已根据上方坐落与明细表生成第三部分“四、估价对象”标准初稿，可直接在此微调。");
+        showMessage(msg, "已根据上方坐落与明细表生成现场查勘描述初稿，可直接在此微调。");
     } catch (error) {
         showMessage(msg, error.message, true);
     }

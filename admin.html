@@ -1016,6 +1016,33 @@
             padding: 3px;
         }
 
+        .physical-group-wrap {
+            display: grid;
+            gap: 8px;
+        }
+
+        .physical-group-title {
+            color: var(--navy);
+            font-size: 14px;
+            font-weight: 700;
+        }
+
+        .physical-sub-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 14px;
+            padding: 14px 16px;
+            background: #f8faff;
+            border: 1px solid #dfe8f6;
+            border-radius: 4px;
+        }
+
+        .physical-sub-grid label {
+            font-size: 13px;
+            font-weight: 600;
+            color: #334563;
+        }
+
         .hidden {
             display: none !important;
         }
@@ -1046,7 +1073,8 @@
 
             .admin-form,
             .password-form,
-            .report-upload-grid {
+            .report-upload-grid,
+            .physical-sub-grid {
                 grid-template-columns: 1fr;
             }
 
@@ -1644,7 +1672,7 @@
                         <strong id="reportFormModeTitle" style="color:var(--navy);font-size:18px;">新建评估报告</strong>
                     </div>
                     <div class="admin-actions">
-                        <button id="fillSampleReportBtn" class="admin-btn light sm" type="button">填入国运花苑示例数据</button>
+                        <button id="fillSampleReportBtn" class="admin-btn light sm" type="button">填写示例数据</button>
                         <span id="reportLiveNoBadge" class="status-pill active" style="font-size:14px;font-weight:700;padding:6px 12px;">鲁众信房估字[2026]第（001）号</span>
                     </div>
                 </div>
@@ -1745,7 +1773,7 @@
                     </div>
 
                     <h4 class="report-subhead full">
-                        <span>三、第三部分“四、估价对象”现场查勘描述</span>
+                        <span>三、现场查勘描述</span>
                         <button id="generateReportDescBtn" class="admin-btn sm" type="button">根据上方信息一键生成描述初稿</button>
                     </h4>
 
@@ -1777,15 +1805,20 @@
                     <label class="full">（一）区位状况（每行生成 Word 中的一个自然段）
                         <textarea name="desc_location" rows="5" placeholder="点击右上方“一键生成描述初稿”可自动填充，支持自由修改"></textarea>
                     </label>
-                    <label class="full">（二）实物状况 — 1. 建筑物基本状况
-                        <textarea name="desc_physical_basic" rows="5"></textarea>
-                    </label>
-                    <label>（二）实物状况 — 2. 建筑物完损与维护状况
-                        <textarea name="desc_physical_maint" rows="4"></textarea>
-                    </label>
-                    <label>（二）实物状况 — 3. 配套设施状况
-                        <textarea name="desc_physical_facility" rows="4"></textarea>
-                    </label>
+                    <div class="full physical-group-wrap">
+                        <div class="physical-group-title">（二）实物状况</div>
+                        <div class="physical-sub-grid">
+                            <label>1. 建筑物基本状况
+                                <textarea name="desc_physical_basic" rows="6"></textarea>
+                            </label>
+                            <label>2. 建筑物完损与维护状况
+                                <textarea name="desc_physical_maint" rows="6"></textarea>
+                            </label>
+                            <label>3. 配套设施状况
+                                <textarea name="desc_physical_facility" rows="6"></textarea>
+                            </label>
+                        </div>
+                    </div>
                     <label>（三）权益状况
                         <textarea name="desc_rights" rows="3"></textarea>
                     </label>
@@ -2125,6 +2158,6 @@
         </div>
     </div>
 
-    <script src="admin.js?v=20261227-roles-v1"></script>
+    <script src="admin.js?v=20261227-ui-v2"></script>
 </body>
 </html>
