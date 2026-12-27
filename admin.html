@@ -888,13 +888,13 @@
 
         .report-items-table {
             width: 100%;
-            min-width: 1080px;
+            min-width: 1120px;
             border-collapse: collapse;
         }
 
         .report-items-table th,
         .report-items-table td {
-            padding: 8px 7px;
+            padding: 9px 6px;
             border-bottom: 1px solid var(--line);
             vertical-align: top;
             font-size: 13px;
@@ -905,14 +905,45 @@
             background: #f7f9fd;
             color: var(--navy);
             white-space: nowrap;
+            padding: 10px 7px;
         }
 
-        .report-items-table input {
+        .report-items-table input,
+        .report-items-table textarea {
             width: 100%;
-            padding: 7px 8px;
-            border: 1px solid var(--line);
+            padding: 7px 9px;
+            border: 1px solid #d5dfee;
+            border-radius: 4px;
+            background: #fff;
             font: inherit;
             font-size: 13px;
+            line-height: 1.5;
+            color: var(--ink);
+            transition: border-color 0.15s ease, box-shadow 0.15s ease;
+        }
+
+        .report-items-table input:focus,
+        .report-items-table textarea:focus {
+            outline: none;
+            border-color: var(--navy);
+            box-shadow: 0 0 0 2px rgba(8, 33, 93, 0.1);
+        }
+
+        .report-items-table textarea.auto-grow-cell {
+            min-height: 56px;
+            resize: vertical;
+            overflow-y: hidden;
+            display: block;
+        }
+
+        .report-items-table input[type="number"]::-webkit-outer-spin-button,
+        .report-items-table input[type="number"]::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+
+        .report-items-table input[type="number"] {
+            -moz-appearance: textfield;
         }
 
         .report-items-table tfoot td {
@@ -922,15 +953,27 @@
             padding: 10px 8px;
         }
 
+        .cert-cell-wrap {
+            position: relative;
+            display: grid;
+            gap: 4px;
+        }
+
         .mini-link-btn {
-            display: inline-block;
-            margin-top: 4px;
-            padding: 2px 6px;
+            justify-self: start;
+            padding: 2px 7px;
             font-size: 11px;
-            color: var(--navy);
-            background: #edf2fb;
-            border: 0;
+            color: #35507a;
+            background: #eef3fc;
+            border: 1px solid #d7e2f4;
+            border-radius: 3px;
             cursor: pointer;
+            transition: background 0.15s ease;
+        }
+
+        .mini-link-btn:hover {
+            background: #dfe9fb;
+            color: var(--navy);
         }
 
         .report-upload-grid {
@@ -1745,18 +1788,18 @@
                         <table class="report-items-table">
                             <thead>
                                 <tr>
-                                    <th style="width:38px;">序号</th>
-                                    <th style="min-width:155px;">项目简称 / 房号</th>
-                                    <th style="min-width:185px;">不动产权证号</th>
-                                    <th style="width:68px;">结构</th>
-                                    <th style="width:68px;">用途</th>
-                                    <th style="width:86px;">所在层/总层</th>
-                                    <th style="width:105px;">建筑面积(㎡)</th>
-                                    <th style="width:110px;">单价(元/天·㎡)</th>
-                                    <th style="width:115px;">年租金(元/年)</th>
-                                    <th style="min-width:170px;">室内与通达简况(用于正文)</th>
-                                    <th style="width:85px;">表内备注</th>
-                                    <th style="width:54px;">操作</th>
+                                    <th style="width:36px;text-align:center;">序号</th>
+                                    <th style="min-width:140px;width:13%;">项目简称 / 房号</th>
+                                    <th style="min-width:185px;width:17%;">不动产权证号</th>
+                                    <th style="width:56px;">结构</th>
+                                    <th style="width:56px;">用途</th>
+                                    <th style="width:74px;">所在层/总层</th>
+                                    <th style="width:86px;">建筑面积(㎡)</th>
+                                    <th style="width:86px;">单价(元/天·㎡)</th>
+                                    <th style="width:92px;">年租金(元/年)</th>
+                                    <th style="min-width:260px;width:27%;">基本状况</th>
+                                    <th style="width:78px;">表内备注</th>
+                                    <th style="width:46px;text-align:center;">操作</th>
                                 </tr>
                             </thead>
                             <tbody id="reportItemsBody"></tbody>
@@ -1774,7 +1817,7 @@
 
                     <h4 class="report-subhead full">
                         <span>三、现场查勘描述</span>
-                        <button id="generateReportDescBtn" class="admin-btn sm" type="button">根据上方信息一键生成描述初稿</button>
+                        <button id="generateReportDescBtn" class="admin-btn light sm" type="button" style="border:1px solid #c5d5ef;font-weight:700;">一键生成查勘描述初稿</button>
                     </h4>
 
                     <div class="full" style="display:grid;grid-template-columns:repeat(4, 1fr);gap:12px;">
@@ -2158,6 +2201,6 @@
         </div>
     </div>
 
-    <script src="admin.js?v=20261227-ui-v2"></script>
+    <script src="admin.js?v=20261227-ui-v3"></script>
 </body>
 </html>

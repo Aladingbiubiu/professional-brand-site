@@ -443,6 +443,8 @@ function switchView(view) {
         if (!state.reportPresetsLoaded) {
             loadReportPresets().catch(() => {});
         }
+    } else if (view === "report_editor") {
+        requestAnimationFrame(refreshAllReportItemTextareaHeights);
     } else if (view === "report_presets") {
         loadReportPresets();
     } else if (view === "staff") {
@@ -2368,17 +2370,31 @@ function updateReportItemTotals() {
     }
 }
 
+function autoResizeItemTextarea(el) {
+    if (!el) return;
+    el.style.height = "auto";
+    if (el.scrollHeight > 0) {
+        el.style.height = `${Math.max(56, el.scrollHeight + 2)}px`;
+    }
+}
+
+function refreshAllReportItemTextareaHeights() {
+    document.querySelectorAll("#reportItemsBody textarea.auto-grow-cell").forEach(autoResizeItemTextarea);
+}
+
 function addReportItemRow(item = {}) {
     const tbody = document.querySelector("#reportItemsBody");
     if (!tbody) return;
     const tr = document.createElement("tr");
     tr.dataset.manualRent = item.manual_rent ? "1" : "0";
     tr.innerHTML = `
-        <td class="item-seq-cell" style="padding-top:14px;font-weight:700;color:var(--navy);">1</td>
-        <td><input type="text" data-item-field="name" value="${escapeHtml(item.name || "")}" placeholder="如：国运花苑7号楼301室"></td>
+        <td class="item-seq-cell" style="padding-top:15px;font-weight:700;color:var(--navy);text-align:center;">1</td>
+        <td><textarea rows="2" class="auto-grow-cell" data-item-field="name" placeholder="如：国运花苑7号楼301室">${escapeHtml(item.name || "")}</textarea></td>
         <td>
-            <input type="text" data-item-field="cert_no" value="${escapeHtml(item.cert_no || "")}" placeholder="鲁(2024)...号">
-            <button type="button" class="mini-link-btn" data-fill-nocert="1">填“暂未办证”</button>
+            <div class="cert-cell-wrap">
+                <textarea rows="2" class="auto-grow-cell" data-item-field="cert_no" placeholder="鲁（2024）...号">${escapeHtml(item.cert_no || "")}</textarea>
+                <button type="button" class="mini-link-btn" data-fill-nocert="1">填“暂未办证”</button>
+            </div>
         </td>
         <td><input type="text" data-item-field="structure" value="${escapeHtml(item.structure || "钢混")}"></td>
         <td><input type="text" data-item-field="usage" value="${escapeHtml(item.usage || "商业")}"></td>
@@ -2386,9 +2402,9 @@ function addReportItemRow(item = {}) {
         <td><input type="number" step="0.01" min="0" data-item-field="area" value="${item.area !== undefined && item.area !== "" ? escapeHtml(String(item.area)) : ""}" placeholder="0.00"></td>
         <td><input type="number" step="0.0001" min="0" data-item-field="unit_price" value="${item.unit_price !== undefined && item.unit_price !== "" ? escapeHtml(String(item.unit_price)) : ""}" placeholder="0.25"></td>
         <td><input type="number" step="1" min="0" data-item-field="annual_rent" value="${item.annual_rent !== undefined && item.annual_rent !== "" ? escapeHtml(String(item.annual_rent)) : ""}" placeholder="自动计算"></td>
-        <td><input type="text" data-item-field="interior_note" value="${escapeHtml(item.interior_note || "")}" placeholder="如：毛坯水泥地面，无专用电梯"></td>
+        <td><textarea rows="2" class="auto-grow-cell" data-item-field="interior_note" placeholder="如：室内毛坯、水泥地面、无专用电梯、靠内部楼梯通达等（点击下方生成描述时自动带入）">${escapeHtml(item.interior_note || "")}</textarea></td>
         <td><input type="text" data-item-field="remark" value="${escapeHtml(item.remark || "")}"></td>
-        <td><button type="button" class="admin-btn danger sm" data-remove-report-item="1">删</button></td>
+        <td style="text-align:center;"><button type="button" class="admin-btn danger sm" data-remove-report-item="1">删</button></td>
     `;
     tbody.appendChild(tr);
 
@@ -2399,6 +2415,9 @@ function addReportItemRow(item = {}) {
         );
     }
     updateReportItemTotals();
+    requestAnimationFrame(() => {
+        tr.querySelectorAll("textarea.auto-grow-cell").forEach(autoResizeItemTextarea);
+    });
 }
 
 function collectReportItemsFromTable() {
@@ -2966,6 +2985,9 @@ document.querySelector("#reportRoundingMode")?.addEventListener("change", (event
 });
 
 document.querySelector("#reportItemsBody")?.addEventListener("input", (event) => {
+    if (event.target.matches("textarea.auto-grow-cell")) {
+        autoResizeItemTextarea(event.target);
+    }
     const field = event.target.dataset.itemField;
     if (!field) return;
     const tr = event.target.closest("tr");
@@ -2988,7 +3010,11 @@ document.querySelector("#reportItemsBody")?.addEventListener("input", (event) =>
 document.querySelector("#reportItemsBody")?.addEventListener("click", (event) => {
     if (event.target.dataset.fillNocert) {
         const tr = event.target.closest("tr");
-        if (tr) tr.querySelector('[data-item-field="cert_no"]').value = "暂未办理产权证书";
+        if (tr) {
+            const certEl = tr.querySelector('[data-item-field="cert_no"]');
+            certEl.value = "暂未办理产权证书";
+            autoResizeItemTextarea(certEl);
+        }
         return;
     }
     if (event.target.dataset.removeReportItem) {
