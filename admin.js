@@ -366,7 +366,11 @@ function switchView(view) {
     });
 
     const navKey = viewToNavKey[view] || view;
-    expandSidebarGroup(viewToGroup[view]);
+    const activeGroupKey = viewToGroup[view] || "";
+    expandSidebarGroup(activeGroupKey);
+    document.querySelectorAll(".nav-group[data-nav-group]").forEach((grpEl) => {
+        grpEl.classList.toggle("has-active", grpEl.dataset.navGroup === activeGroupKey);
+    });
     document.querySelectorAll(".admin-nav [data-view]").forEach((button) => {
         button.classList.toggle("active", button.dataset.view === navKey);
     });
