@@ -11,7 +11,7 @@ from typing import Any
 
 import docx
 from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
@@ -455,8 +455,8 @@ def _fit_dimensions_cm(
     return Cm(round(w_cm, 2)), Cm(round(h_cm, 2))
 
 
-def _set_run_fangsong(run: docx.text.run.Run, size_pt: float = 14, bold: bool = False) -> None:
-    run.font.name = "仿宋"
+def _set_run_heiti_h2(run: docx.text.run.Run, size_pt: float = 15, bold: bool = True) -> None:
+    run.font.name = "Times New Roman"
     run.font.size = Pt(size_pt)
     run.font.bold = bold
     r_pr = run._r.get_or_add_rPr()
@@ -464,10 +464,22 @@ def _set_run_fangsong(run: docx.text.run.Run, size_pt: float = 14, bold: bool = 
     if r_fonts is None:
         r_fonts = OxmlElement("w:rFonts")
         r_pr.insert(0, r_fonts)
-    r_fonts.set(qn("w:ascii"), "FangSong")
-    r_fonts.set(qn("w:hAnsi"), "FangSong")
-    r_fonts.set(qn("w:eastAsia"), "仿宋")
-    r_fonts.set(qn("w:cs"), "FangSong")
+    r_fonts.set(qn("w:ascii"), "Times New Roman")
+    r_fonts.set(qn("w:hAnsi"), "Times New Roman")
+    r_fonts.set(qn("w:eastAsia"), "黑体")
+    r_fonts.set(qn("w:cs"), "Times New Roman")
+
+
+def _clear_first_line_indent(paragraph: docx.text.paragraph.Paragraph) -> None:
+    paragraph.paragraph_format.left_indent = Pt(0)
+    paragraph.paragraph_format.first_line_indent = Pt(0)
+    p_pr = paragraph._p.get_or_add_pPr()
+    ind = p_pr.find(qn("w:ind"))
+    if ind is None:
+        ind = OxmlElement("w:ind")
+        p_pr.append(ind)
+    ind.set(qn("w:firstLineChars"), "0")
+    ind.set(qn("w:firstLine"), "0")
 
 
 def _insert_paragraph_before(anchor_p: docx.text.paragraph.Paragraph) -> docx.text.paragraph.Paragraph:
@@ -487,9 +499,19 @@ def _populate_photo_grid_tables(
                 photo_heading_p = p
                 break
 
-    if len(doc.tables) < 6:
+    if not doc.tables:
         return
-    proto_table = doc.tables[5]
+
+    proto_table = None
+    if photo_heading_p is not None:
+        nxt = photo_heading_p._p.getnext()
+        while nxt is not None:
+            if nxt.tag.endswith("}tbl"):
+                proto_table = docx.table.Table(nxt, doc)
+                break
+            nxt = nxt.getnext()
+    if proto_table is None:
+        proto_table = doc.tables[-1]
 
     if not site_photo_paths:
         if photo_heading_p is not None:
@@ -534,7 +556,8 @@ def _populate_photo_grid_tables(
             p0 = cell.paragraphs[0]
             p0.text = ""
             p0.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            p0.paragraph_format.first_line_indent = Cm(0)
+            _clear_first_line_indent(p0)
+            p0.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
             p0.paragraph_format.space_before = Pt(3)
             p0.paragraph_format.space_after = Pt(3)
 
@@ -544,7 +567,7 @@ def _populate_photo_grid_tables(
                     max_long_edge=1400,
                     jpeg_quality=82,
                 )
-                w_cm, h_cm = _fit_dimensions_cm(px_w, px_h, max_w_cm=7.7, max_h_cm=9.5)
+                w_cm, h_cm = _fit_dimensions_cm(px_w, px_h, max_w_cm=7.35, max_h_cm=9.2)
                 run = p0.add_run()
                 run.add_picture(io.BytesIO(img_bytes), width=w_cm, height=h_cm)
 
@@ -562,19 +585,24 @@ def _populate_appendix_sections(
     if anchor_p is None:
         return
 
+    h2_style = doc.styles["Heading 2"] if "Heading 2" in doc.styles else None
+
     for offset, sec in enumerate(non_photo_sections):
         sec_num_idx = start_section_index + offset
         cn_num = CN_SECTION_NUMS[sec_num_idx] if sec_num_idx < len(CN_SECTION_NUMS) else str(sec_num_idx + 1)
         heading_text = f"{cn_num}、{sec['body_title']}"
 
         hp = _insert_paragraph_before(anchor_p)
+        if h2_style is not None:
+            hp.style = h2_style
         hp.alignment = WD_ALIGN_PARAGRAPH.LEFT
-        hp.paragraph_format.first_line_indent = Cm(0)
+        _clear_first_line_indent(hp)
         hp.paragraph_format.space_before = Pt(6)
         hp.paragraph_format.space_after = Pt(8)
         hp.paragraph_format.page_break_before = True
+        hp.paragraph_format.keep_with_next = True
         h_run = hp.add_run(heading_text)
-        _set_run_fangsong(h_run, size_pt=14, bold=True)
+        _set_run_heiti_h2(h_run, size_pt=15, bold=True)
 
         image_paths: list[Path] = sec.get("paths") or []
         for img_path in image_paths:
@@ -585,15 +613,16 @@ def _populate_appendix_sections(
                 max_long_edge=1650,
                 jpeg_quality=84,
             )
-            # Landscape certificates can fit 2 per page cleanly; portrait scans fit 1 full A4 page
+            # Landscape certificates fit 2 per page cleanly; portrait scans fit 1 full A4 page
             if px_w >= px_h:
-                w_cm, h_cm = _fit_dimensions_cm(px_w, px_h, max_w_cm=15.6, max_h_cm=10.3)
+                w_cm, h_cm = _fit_dimensions_cm(px_w, px_h, max_w_cm=15.2, max_h_cm=9.9)
             else:
-                w_cm, h_cm = _fit_dimensions_cm(px_w, px_h, max_w_cm=15.6, max_h_cm=21.2)
+                w_cm, h_cm = _fit_dimensions_cm(px_w, px_h, max_w_cm=15.2, max_h_cm=20.6)
 
             ip = _insert_paragraph_before(anchor_p)
             ip.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            ip.paragraph_format.first_line_indent = Cm(0)
+            _clear_first_line_indent(ip)
+            ip.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
             ip.paragraph_format.space_before = Pt(4)
             ip.paragraph_format.space_after = Pt(6)
             i_run = ip.add_run()
@@ -670,9 +699,10 @@ def render_appraisal_report_docx(
     if purchase_contracts:
         client_basis_items.append("商品房买卖合同复印件")
 
-    client_basis_lines = [
-        f"{idx}.{title}；" for idx, title in enumerate(client_basis_items, start=1)
-    ]
+    client_basis_lines = []
+    for idx, title in enumerate(client_basis_items, start=1):
+        punct = "。" if idx == len(client_basis_items) else "；"
+        client_basis_lines.append(f"{idx}. {title}{punct}")
 
     # Build dynamic appendix sections (synchronized across TOC, Part 4 list, and Part 4 body)
     appendix_sections: list[dict[str, Any]] = []
@@ -748,12 +778,17 @@ def render_appraisal_report_docx(
         )
 
     toc_appendix_lines = [
-        f"{idx}、{sec['toc_title']}" for idx, sec in enumerate(appendix_sections, start=1)
-    ] or ["1、估价机构及注册房地产估价师资格证书复印件"]
+        f"{CN_SECTION_NUMS[idx] if idx < len(CN_SECTION_NUMS) else idx + 1}、{sec['toc_title']}"
+        for idx, sec in enumerate(appendix_sections)
+    ] or ["一、估价机构及注册房地产估价师资格证书复印件"]
 
-    part4_list_lines = [
-        f"{idx}、{sec['list_title']}" for idx, sec in enumerate(appendix_sections, start=1)
-    ] or ["1、估价机构及注册房地产估价师资格证书复印件。"]
+    part4_list_lines = []
+    for idx, sec in enumerate(appendix_sections, start=1):
+        clean_title = sec["list_title"].rstrip("；。")
+        punct = "。" if idx == len(appendix_sections) else "；"
+        part4_list_lines.append(f"{idx}. {clean_title}{punct}")
+    if not part4_list_lines:
+        part4_list_lines = ["1. 估价机构及注册房地产估价师资格证书复印件。"]
 
     purpose_text = str(report_data.get("purpose") or tpl_meta["default_purpose"]).strip()
     if purpose_text and not purpose_text.endswith("。"):
@@ -813,6 +848,21 @@ def render_appraisal_report_docx(
     non_photo_sections = [s for s in appendix_sections if s["key"] != "site_photos"]
     start_idx = 1 if site_photos else 0
     _populate_appendix_sections(doc, non_photo_sections, start_section_index=start_idx)
+
+    # Ensure pre-rendered TOC appendix lines also display clean dot-leader tab stops before manual field update
+    est_page = 13
+    sec_page_deltas = [max(1, math.ceil(len(s.get("paths") or []) / (4 if s["key"] == "site_photos" else 2))) for s in appendix_sections]
+    app_toc_idx = 0
+    for p in doc.paragraphs:
+        if p.style and p.style.name.lower() == "toc 2" and not p._p.xpath(".//w:tab"):
+            r_tab = p.add_run()
+            r_tab.add_tab()
+            r_pg = p.add_run(str(est_page))
+            r_pg.font.name = "Times New Roman"
+            r_pg.font.size = Pt(12)
+            delta = sec_page_deltas[app_toc_idx] if app_toc_idx < len(sec_page_deltas) else 1
+            est_page += delta
+            app_toc_idx += 1
 
     final_buf = io.BytesIO()
     doc.save(final_buf)
