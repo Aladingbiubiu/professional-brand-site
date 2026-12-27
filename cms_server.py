@@ -20,6 +20,19 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 from xml.sax.saxutils import escape
 
+from report_generator import (
+    DEFAULT_ORG_CONFIG,
+    DEFAULT_SEED_APPRAISERS,
+    PRESETS_SEED_DIR,
+    REPORT_TEMPLATES,
+    build_report_no,
+    generate_default_descriptions,
+    normalize_items_and_totals,
+    normalize_report_seq,
+    normalize_uploaded_image,
+    render_appraisal_report_docx,
+)
+
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
@@ -27,12 +40,17 @@ UPLOAD_DIR = ROOT / "uploads"
 MATERIALS_DIR = DATA_DIR / "materials"
 SUBMISSIONS_DIR = DATA_DIR / "submissions"
 RECEIPTS_DIR = DATA_DIR / "receipts"
+REPORT_FILES_DIR = DATA_DIR / "report_files"
+REPORT_PRESETS_DIR = DATA_DIR / "report_presets"
 DB_PATH = DATA_DIR / "content.db"
 SITE_URL = os.environ.get("SITE_URL", "https://zhongxinpm.cn").rstrip("/")
 SESSION_SECONDS = 60 * 60 * 8
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_MATERIAL_BYTES = 20 * 1024 * 1024
 MAX_RECEIPT_BYTES = 10 * 1024 * 1024
+MAX_REPORT_UPLOAD_BYTES = 20 * 1024 * 1024
+REPORT_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+REPORT_ATTACHMENT_GROUPS = ("site_photos", "client_license", "property_certs", "purchase_contracts")
 CATEGORIES = {"auction", "industry", "investment", "case", "law", "wechat"}
 INVESTMENT_TAGS = ["房地产", "车辆", "物资设备", "产权", "租赁权", "其他"]
 NOTICE_FALLBACK_IMAGES = {
@@ -539,6 +557,189 @@ def download_log_row_to_dict(row: sqlite3.Row) -> dict:
     }
 
 
+def report_appraiser_row_to_dict(row: sqlite3.Row) -> dict:
+    cert_name = row["cert_stored_name"] or ""
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "reg_no": row["reg_no"] or "",
+        "cert_stored_name": cert_name,
+        "cert_url": f"/api/admin/report-preset-files/{quote(cert_name)}" if cert_name else "",
+        "sort_order": row["sort_order"] or 0,
+        "status": row["status"] or "active",
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _enrich_report_attachments(raw_attachments: object) -> dict[str, list[dict]]:
+    src = raw_attachments if isinstance(raw_attachments, dict) else {}
+    out: dict[str, list[dict]] = {}
+    for group in REPORT_ATTACHMENT_GROUPS:
+        entries = src.get(group)
+        clean_list: list[dict] = []
+        if isinstance(entries, list):
+            for item in entries:
+                if isinstance(item, dict):
+                    stored = Path(str(item.get("stored_name") or "")).name
+                    orig = str(item.get("original_name") or stored)
+                    fsize = int(item.get("file_size") or 0)
+                elif isinstance(item, str):
+                    stored = Path(item).name
+                    orig = stored
+                    fsize = 0
+                else:
+                    continue
+                if not stored:
+                    continue
+                clean_list.append(
+                    {
+                        "stored_name": stored,
+                        "original_name": orig,
+                        "file_size": fsize,
+                        "url": f"/api/admin/report-files/{quote(stored)}",
+                    }
+                )
+        out[group] = clean_list
+    return out
+
+
+def appraisal_report_row_to_dict(row: sqlite3.Row, summary_only: bool = False) -> dict:
+    base = {
+        "id": row["id"],
+        "template_type": row["template_type"] or "rent_comparison",
+        "report_year": row["report_year"],
+        "report_seq": row["report_seq"],
+        "report_no": row["report_no"],
+        "project_name": row["project_name"],
+        "client_name": row["client_name"] or "",
+        "location_brief": row["location_brief"] or "",
+        "purpose": row["purpose"] or "",
+        "survey_date": row["survey_date"] or "",
+        "issue_date": row["issue_date"] or "",
+        "rounding_mode": row["rounding_mode"] or "round",
+        "build_year": row["build_year"] or "",
+        "property_attr": row["property_attr"] or "小区配套商业",
+        "land_mode": row["land_mode"] or "出让",
+        "land_usage": row["land_usage"] or "商服用地",
+        "total_area": row["total_area"] or "0.00",
+        "total_rent": row["total_rent"] or "0",
+        "created_by": row["created_by"] or "",
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+    if summary_only:
+        try:
+            items = json.loads(row["items_json"] or "[]")
+        except ValueError:
+            items = []
+        base["item_count"] = len(items) if isinstance(items, list) else 0
+        return base
+
+    try:
+        items_parsed = json.loads(row["items_json"] or "[]")
+    except ValueError:
+        items_parsed = []
+    try:
+        desc_parsed = json.loads(row["descriptions_json"] or "{}")
+    except ValueError:
+        desc_parsed = {}
+    try:
+        appraiser_ids_parsed = json.loads(row["appraiser_ids_json"] or "[]")
+    except ValueError:
+        appraiser_ids_parsed = []
+    try:
+        attachments_parsed = json.loads(row["attachments_json"] or "{}")
+    except ValueError:
+        attachments_parsed = {}
+
+    base["items"] = items_parsed if isinstance(items_parsed, list) else []
+    base["descriptions"] = desc_parsed if isinstance(desc_parsed, dict) else {}
+    base["appraiser_ids"] = [int(x) for x in appraiser_ids_parsed if str(x).isdigit()] if isinstance(appraiser_ids_parsed, list) else []
+    base["attachments"] = _enrich_report_attachments(attachments_parsed)
+    return base
+
+
+def get_report_org_settings(conn: sqlite3.Connection) -> dict[str, str]:
+    setting_keys = [f"report_{k}" for k in DEFAULT_ORG_CONFIG] + ["report_org_license_img", "report_org_qual_img"]
+    placeholders = ", ".join("?" for _ in setting_keys)
+    rows = conn.execute(
+        f"select key, value from site_settings where key in ({placeholders})",
+        setting_keys,
+    ).fetchall()
+    stored = {r["key"]: r["value"] for r in rows}
+    org: dict[str, str] = {}
+    for k, default_val in DEFAULT_ORG_CONFIG.items():
+        val = (stored.get(f"report_{k}") or "").strip()
+        org[k] = val or default_val
+    lic_name = Path((stored.get("report_org_license_img") or "").strip()).name
+    qual_name = Path((stored.get("report_org_qual_img") or "").strip()).name
+    org["org_license_img"] = lic_name
+    org["org_license_url"] = f"/api/admin/report-preset-files/{quote(lic_name)}" if lic_name else ""
+    org["org_qual_img"] = qual_name
+    org["org_qual_url"] = f"/api/admin/report-preset-files/{quote(qual_name)}" if qual_name else ""
+    return org
+
+
+def seed_report_presets(conn: sqlite3.Connection) -> None:
+    REPORT_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
+    timestamp = now_iso()
+    for k, default_val in DEFAULT_ORG_CONFIG.items():
+        conn.execute(
+            "insert or ignore into site_settings (key, value, updated_at) values (?, ?, ?)",
+            (f"report_{k}", default_val, timestamp),
+        )
+
+    seed_org_files = [
+        ("report_org_license_img", "org_license.jpg", "preset_org_license.jpg"),
+        ("report_org_qual_img", "org_qualification.jpg", "preset_org_qualification.jpg"),
+    ]
+    for setting_key, src_filename, dst_filename in seed_org_files:
+        row = conn.execute("select value from site_settings where key = ?", (setting_key,)).fetchone()
+        existing_val = (row["value"] if row else "").strip()
+        src_path = PRESETS_SEED_DIR / src_filename
+        dst_path = REPORT_PRESETS_DIR / dst_filename
+        if not existing_val and src_path.is_file():
+            if not dst_path.is_file():
+                shutil.copyfile(src_path, dst_path)
+            conn.execute(
+                """
+                insert into site_settings (key, value, updated_at) values (?, ?, ?)
+                on conflict(key) do update set value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (setting_key, dst_filename, timestamp),
+            )
+        elif existing_val and src_path.is_file():
+            cur_dst = REPORT_PRESETS_DIR / Path(existing_val).name
+            if not cur_dst.is_file() and existing_val == dst_filename:
+                shutil.copyfile(src_path, cur_dst)
+
+    seeded_flag = conn.execute("select value from site_settings where key = 'report_appraisers_seeded'").fetchone()
+    appraiser_count = conn.execute("select count(*) from report_appraisers").fetchone()[0]
+    if not seeded_flag and appraiser_count == 0:
+        for idx, ap in enumerate(DEFAULT_SEED_APPRAISERS):
+            src_path = PRESETS_SEED_DIR / ap["seed_file"]
+            dst_name = f"preset_{ap['seed_file']}"
+            dst_path = REPORT_PRESETS_DIR / dst_name
+            cert_stored = ""
+            if src_path.is_file():
+                if not dst_path.is_file():
+                    shutil.copyfile(src_path, dst_path)
+                cert_stored = dst_name
+            conn.execute(
+                """
+                insert into report_appraisers
+                (name, reg_no, cert_stored_name, sort_order, status, created_at, updated_at)
+                values (?, ?, ?, ?, 'active', ?, ?)
+                """,
+                (ap["name"], ap["reg_no"], cert_stored, 100 - idx * 10, timestamp, timestamp),
+            )
+        conn.execute(
+            "insert or ignore into site_settings (key, value, updated_at) values ('report_appraisers_seeded', '1', ?)",
+            (timestamp,),
+        )
+
+
 def ensure_columns(conn: sqlite3.Connection, table: str, definitions: list[tuple[str, str]]) -> None:
     existing = {row[1] for row in conn.execute(f"pragma table_info({table})").fetchall()}
     for col_name, col_def in definitions:
@@ -552,6 +753,8 @@ def init_db() -> None:
     MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
     SUBMISSIONS_DIR.mkdir(parents=True, exist_ok=True)
     RECEIPTS_DIR.mkdir(parents=True, exist_ok=True)
+    REPORT_FILES_DIR.mkdir(parents=True, exist_ok=True)
+    REPORT_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
 
     with db() as conn:
         conn.executescript(
@@ -709,6 +912,45 @@ def init_db() -> None:
                 source_ip text not null default '',
                 downloaded_at text not null
             );
+
+            create table if not exists report_appraisers (
+                id integer primary key autoincrement,
+                name text not null,
+                reg_no text not null default '',
+                cert_stored_name text not null default '',
+                sort_order integer not null default 0,
+                status text not null default 'active',
+                created_at text not null,
+                updated_at text not null
+            );
+
+            create table if not exists appraisal_reports (
+                id integer primary key autoincrement,
+                template_type text not null default 'rent_comparison',
+                report_year text not null,
+                report_seq text not null,
+                report_no text not null,
+                project_name text not null,
+                client_name text not null default '',
+                location_brief text not null default '',
+                purpose text not null default '',
+                survey_date text not null default '',
+                issue_date text not null default '',
+                rounding_mode text not null default 'round',
+                build_year text not null default '',
+                property_attr text not null default '小区配套商业',
+                land_mode text not null default '出让',
+                land_usage text not null default '商服用地',
+                items_json text not null default '[]',
+                descriptions_json text not null default '{}',
+                appraiser_ids_json text not null default '[]',
+                attachments_json text not null default '{}',
+                total_area text not null default '0.00',
+                total_rent text not null default '0',
+                created_by text not null default '',
+                created_at text not null,
+                updated_at text not null
+            );
             """
         )
 
@@ -765,6 +1007,8 @@ def init_db() -> None:
         if count == 0:
             seed_articles(conn)
 
+        seed_report_presets(conn)
+
 
 def seed_articles(conn: sqlite3.Connection) -> None:
     seed = [
@@ -810,7 +1054,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if not parts:
             return False
         first = parts[0]
-        if first in {"data", ".git", "__pycache__"} or first.startswith("."):
+        if first in {"data", "report_assets", ".git", "__pycache__"} or first.startswith("."):
             return True
         lower = cleaned.lower()
         if lower.endswith((".py", ".pyc", ".db", ".sqlite", ".sqlite3", ".log", ".err", ".out", ".env")):
@@ -919,6 +1163,28 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/admin/download-logs":
             self.handle_admin_download_logs(parsed)
             return
+        if parsed.path == "/api/admin/report-presets":
+            self.handle_admin_get_report_presets()
+            return
+        if parsed.path.startswith("/api/admin/report-preset-files/"):
+            filename = unquote(parsed.path[len("/api/admin/report-preset-files/"):])
+            self.handle_admin_serve_report_file(REPORT_PRESETS_DIR, filename)
+            return
+        if parsed.path.startswith("/api/admin/report-files/"):
+            filename = unquote(parsed.path[len("/api/admin/report-files/"):])
+            self.handle_admin_serve_report_file(REPORT_FILES_DIR, filename)
+            return
+        if parsed.path == "/api/admin/reports":
+            self.handle_admin_list_reports(parsed)
+            return
+        if re.fullmatch(r"/api/admin/reports/\d+/export\.docx", parsed.path):
+            report_id = int(parsed.path.split("/")[4])
+            self.handle_admin_export_report_docx(report_id)
+            return
+        if re.fullmatch(r"/api/admin/reports/\d+", parsed.path):
+            report_id = int(parsed.path.split("/")[4])
+            self.handle_admin_get_report(report_id)
+            return
         super().do_GET()
 
     def do_HEAD(self) -> None:
@@ -966,6 +1232,24 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/admin/article-access":
             self.handle_admin_grant_article_access()
             return
+        if parsed.path == "/api/admin/report-presets":
+            self.handle_admin_save_report_presets()
+            return
+        if parsed.path == "/api/admin/report-appraisers":
+            self.handle_admin_save_report_appraiser()
+            return
+        if re.fullmatch(r"/api/admin/report-appraisers/\d+", parsed.path):
+            self.handle_admin_save_report_appraiser(self.article_id_from_path(parsed.path))
+            return
+        if parsed.path == "/api/admin/report-files":
+            self.handle_admin_upload_report_files()
+            return
+        if parsed.path == "/api/admin/reports/draft-descriptions":
+            self.handle_admin_draft_report_descriptions()
+            return
+        if parsed.path == "/api/admin/reports":
+            self.handle_admin_save_report()
+            return
         if parsed.path == "/api/payments":
             self.handle_submit_payment()
             return
@@ -999,6 +1283,12 @@ class CMSHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path.startswith("/api/admin/payments/"):
             self.handle_admin_review_payment(self.article_id_from_path(parsed.path))
+            return
+        if parsed.path == "/api/admin/report-presets":
+            self.handle_admin_save_report_presets()
+            return
+        if re.fullmatch(r"/api/admin/reports/\d+", parsed.path):
+            self.handle_admin_save_report(self.article_id_from_path(parsed.path))
             return
         self.not_found()
 
@@ -1045,6 +1335,12 @@ class CMSHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path.startswith("/api/admin/article-access/"):
             self.handle_admin_revoke_article_access(self.article_id_from_path(parsed.path))
+            return
+        if re.fullmatch(r"/api/admin/report-appraisers/\d+", parsed.path):
+            self.handle_admin_delete_report_appraiser(self.article_id_from_path(parsed.path))
+            return
+        if re.fullmatch(r"/api/admin/reports/\d+", parsed.path):
+            self.handle_admin_delete_report(self.article_id_from_path(parsed.path))
             return
         self.not_found()
 
@@ -3085,6 +3381,636 @@ class CMSHandler(SimpleHTTPRequestHandler):
                 (limit,),
             ).fetchall()
         self.write_json({"ok": True, "logs": [download_log_row_to_dict(row) for row in rows]})
+
+    def handle_admin_serve_report_file(self, base_dir: Path, filename: str) -> None:
+        if not self.require_admin():
+            return
+        safe_name = Path(filename or "").name
+        if not safe_name:
+            self.error_json(404, "文件不存在")
+            return
+        resolved_base = base_dir.resolve()
+        file_path = (base_dir / safe_name).resolve()
+        if file_path.parent != resolved_base or not file_path.is_file():
+            self.error_json(404, "文件不存在")
+            return
+        data = file_path.read_bytes()
+        suffix = file_path.suffix.lower()
+        mime_map = {
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+            ".webp": "image/webp",
+            ".bmp": "image/bmp",
+        }
+        ctype = mime_map.get(suffix, "application/octet-stream")
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "private, max-age=300")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def handle_admin_get_report_presets(self) -> None:
+        if not self.require_admin():
+            return
+        with db() as conn:
+            org = get_report_org_settings(conn)
+            ap_rows = conn.execute(
+                "select * from report_appraisers order by sort_order desc, id asc"
+            ).fetchall()
+        self.write_json(
+            {
+                "ok": True,
+                "templates": list(REPORT_TEMPLATES.values()),
+                "org": org,
+                "appraisers": [report_appraiser_row_to_dict(r) for r in ap_rows],
+            }
+        )
+
+    def handle_admin_save_report_presets(self) -> None:
+        if not self.require_admin():
+            return
+        content_type = self.headers.get("Content-Type", "")
+        fields_dict: dict[str, str] = {}
+        files_multi: dict[str, list[tuple[str, bytes]]] = {}
+        if "multipart/form-data" in content_type:
+            parsed_form = self.parse_multipart(MAX_REPORT_UPLOAD_BYTES)
+            if parsed_form is None:
+                return
+            fields_multi, files_multi = parsed_form
+            for k, vals in fields_multi.items():
+                if vals:
+                    fields_dict[k] = vals[-1].strip()
+        else:
+            payload = self.read_json()
+            for k, v in payload.items():
+                if v is not None:
+                    fields_dict[k] = str(v).strip()
+
+        REPORT_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
+        timestamp = now_iso()
+
+        file_updates: list[tuple[str, str]] = []
+        for field_key, setting_key, prefix in (
+            ("org_license_file", "report_org_license_img", "org_lic"),
+            ("org_qual_file", "report_org_qual_img", "org_qual"),
+        ):
+            uploaded = files_multi.get(field_key) or []
+            if not uploaded:
+                continue
+            orig_name, raw_bytes = uploaded[0]
+            suffix = Path(orig_name).suffix.lower() or self.detect_image_suffix(raw_bytes)
+            if suffix not in REPORT_IMAGE_SUFFIXES:
+                self.error_json(400, f"证照图片“{orig_name}”格式不支持（仅支持 jpg/png/webp/bmp）")
+                return
+            try:
+                norm_bytes = normalize_uploaded_image(raw_bytes, max_long_edge=1800, jpeg_quality=86)
+            except Exception:
+                self.error_json(400, f"无法解析图片文件“{orig_name}”")
+                return
+            stored_name = f"{prefix}-{datetime.now().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(4)}.jpg"
+            (REPORT_PRESETS_DIR / stored_name).write_bytes(norm_bytes)
+            file_updates.append((setting_key, stored_name))
+
+        with db() as conn:
+            for k in DEFAULT_ORG_CONFIG:
+                if k in fields_dict and fields_dict[k]:
+                    conn.execute(
+                        """
+                        insert into site_settings (key, value, updated_at) values (?, ?, ?)
+                        on conflict(key) do update set value = excluded.value, updated_at = excluded.updated_at
+                        """,
+                        (f"report_{k}", fields_dict[k], timestamp),
+                    )
+            for setting_key, new_stored_name in file_updates:
+                old_row = conn.execute("select value from site_settings where key = ?", (setting_key,)).fetchone()
+                old_name = Path((old_row["value"] if old_row else "").strip()).name
+                conn.execute(
+                    """
+                    insert into site_settings (key, value, updated_at) values (?, ?, ?)
+                    on conflict(key) do update set value = excluded.value, updated_at = excluded.updated_at
+                    """,
+                    (setting_key, new_stored_name, timestamp),
+                )
+                if old_name and not old_name.startswith("preset_") and old_name != new_stored_name:
+                    old_path = (REPORT_PRESETS_DIR / old_name).resolve()
+                    if old_path.parent == REPORT_PRESETS_DIR.resolve():
+                        old_path.unlink(missing_ok=True)
+            org = get_report_org_settings(conn)
+        self.write_json({"ok": True, "org": org})
+
+    def handle_admin_save_report_appraiser(self, appraiser_id: int | None = None) -> None:
+        if not self.require_admin():
+            return
+        content_type = self.headers.get("Content-Type", "")
+        fields_dict: dict[str, str] = {}
+        files_multi: dict[str, list[tuple[str, bytes]]] = {}
+        if "multipart/form-data" in content_type:
+            parsed_form = self.parse_multipart(MAX_REPORT_UPLOAD_BYTES)
+            if parsed_form is None:
+                return
+            fields_multi, files_multi = parsed_form
+            for k, vals in fields_multi.items():
+                if vals:
+                    fields_dict[k] = vals[-1].strip()
+        else:
+            payload = self.read_json()
+            for k, v in payload.items():
+                if v is not None:
+                    fields_dict[k] = str(v).strip()
+
+        name = (fields_dict.get("name") or "").strip()
+        reg_no = (fields_dict.get("reg_no") or "").strip()
+        status = (fields_dict.get("status") or "active").strip()
+        if status not in ("active", "disabled"):
+            status = "active"
+        try:
+            sort_order = int(fields_dict.get("sort_order") or "50")
+        except ValueError:
+            sort_order = 50
+
+        if not name or not reg_no:
+            self.error_json(400, "请填写估价师姓名和注册号")
+            return
+
+        new_cert_stored = ""
+        uploaded = [*files_multi.get("cert_file", []), *files_multi.get("file", [])]
+        if uploaded:
+            orig_name, raw_bytes = uploaded[0]
+            suffix = Path(orig_name).suffix.lower() or self.detect_image_suffix(raw_bytes)
+            if suffix not in REPORT_IMAGE_SUFFIXES:
+                self.error_json(400, "证书扫描件仅支持 jpg/png/webp/bmp 图片")
+                return
+            try:
+                norm_bytes = normalize_uploaded_image(raw_bytes, max_long_edge=1800, jpeg_quality=86)
+            except Exception:
+                self.error_json(400, "无法解析上传的证书图片")
+                return
+            REPORT_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
+            new_cert_stored = f"ap-{datetime.now().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(4)}.jpg"
+            (REPORT_PRESETS_DIR / new_cert_stored).write_bytes(norm_bytes)
+
+        timestamp = now_iso()
+        old_cert_to_delete = ""
+        with db() as conn:
+            if appraiser_id:
+                existing = conn.execute("select * from report_appraisers where id = ?", (appraiser_id,)).fetchone()
+                if not existing:
+                    if new_cert_stored:
+                        (REPORT_PRESETS_DIR / new_cert_stored).unlink(missing_ok=True)
+                    self.error_json(404, "估价师记录不存在")
+                    return
+                cert_name = new_cert_stored or existing["cert_stored_name"]
+                if new_cert_stored and existing["cert_stored_name"]:
+                    old_cert_to_delete = existing["cert_stored_name"]
+                conn.execute(
+                    """
+                    update report_appraisers
+                    set name = ?, reg_no = ?, cert_stored_name = ?, sort_order = ?, status = ?, updated_at = ?
+                    where id = ?
+                    """,
+                    (name, reg_no, cert_name, sort_order, status, timestamp, appraiser_id),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    insert into report_appraisers
+                    (name, reg_no, cert_stored_name, sort_order, status, created_at, updated_at)
+                    values (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (name, reg_no, new_cert_stored, sort_order, status, timestamp, timestamp),
+                )
+                appraiser_id = cur.lastrowid
+            row = conn.execute("select * from report_appraisers where id = ?", (appraiser_id,)).fetchone()
+
+        if old_cert_to_delete and not old_cert_to_delete.startswith("preset_"):
+            old_path = (REPORT_PRESETS_DIR / Path(old_cert_to_delete).name).resolve()
+            if old_path.parent == REPORT_PRESETS_DIR.resolve():
+                old_path.unlink(missing_ok=True)
+
+        self.write_json({"ok": True, "appraiser": report_appraiser_row_to_dict(row)})
+
+    def handle_admin_delete_report_appraiser(self, appraiser_id: int | None) -> None:
+        if not self.require_admin():
+            return
+        if not appraiser_id:
+            self.error_json(400, "无效估价师 ID")
+            return
+        old_cert = ""
+        with db() as conn:
+            row = conn.execute("select cert_stored_name from report_appraisers where id = ?", (appraiser_id,)).fetchone()
+            if row:
+                old_cert = row["cert_stored_name"] or ""
+            conn.execute("delete from report_appraisers where id = ?", (appraiser_id,))
+        if old_cert and not old_cert.startswith("preset_"):
+            old_path = (REPORT_PRESETS_DIR / Path(old_cert).name).resolve()
+            if old_path.parent == REPORT_PRESETS_DIR.resolve():
+                old_path.unlink(missing_ok=True)
+        self.write_json({"ok": True})
+
+    def handle_admin_upload_report_files(self) -> None:
+        if not self.require_admin():
+            return
+        parsed_form = self.parse_multipart(MAX_REPORT_UPLOAD_BYTES)
+        if parsed_form is None:
+            return
+        _, files_multi = parsed_form
+        uploaded = [*files_multi.get("files", []), *files_multi.get("file", [])]
+        if not uploaded:
+            self.error_json(400, "请选择要上传的图片文件")
+            return
+
+        REPORT_FILES_DIR.mkdir(parents=True, exist_ok=True)
+        saved_items: list[dict] = []
+        for orig_name, raw_bytes in uploaded:
+            clean_name = Path(orig_name).name.strip() or "photo.jpg"
+            suffix = Path(clean_name).suffix.lower() or self.detect_image_suffix(raw_bytes)
+            if suffix not in REPORT_IMAGE_SUFFIXES:
+                self.error_json(400, f"文件“{clean_name}”格式不支持（仅支持 jpg/jpeg/png/webp/bmp 图片）")
+                return
+            try:
+                norm_bytes = normalize_uploaded_image(raw_bytes, max_long_edge=1800, jpeg_quality=85)
+            except Exception:
+                self.error_json(400, f"无法解析图片文件“{clean_name}”")
+                return
+            stored_name = f"rep-{datetime.now().strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(5)}.jpg"
+            (REPORT_FILES_DIR / stored_name).write_bytes(norm_bytes)
+            saved_items.append(
+                {
+                    "stored_name": stored_name,
+                    "original_name": clean_name,
+                    "file_size": len(norm_bytes),
+                    "url": f"/api/admin/report-files/{quote(stored_name)}",
+                }
+            )
+        self.write_json({"ok": True, "files": saved_items})
+
+    def handle_admin_draft_report_descriptions(self) -> None:
+        if not self.require_admin():
+            return
+        payload = self.read_json()
+        descriptions = generate_default_descriptions(payload)
+        self.write_json({"ok": True, "descriptions": descriptions})
+
+    def _suggest_next_report_seq(self, conn: sqlite3.Connection, year_str: str) -> str:
+        rows = conn.execute(
+            "select report_seq from appraisal_reports where report_year = ?",
+            (year_str,),
+        ).fetchall()
+        max_num = 0
+        for r in rows:
+            seq_txt = (r["report_seq"] or "").strip()
+            if seq_txt.isdigit():
+                max_num = max(max_num, int(seq_txt))
+        return str(max_num + 1).zfill(3)
+
+    def handle_admin_list_reports(self, parsed) -> None:
+        if not self.require_admin():
+            return
+        qs = parse_qs(parsed.query)
+        keyword = (qs.get("q", [""])[0] or "").strip()
+        year_filter = (qs.get("year", [""])[0] or "").strip()
+        where: list[str] = []
+        values: list[object] = []
+        if year_filter:
+            where.append("report_year = ?")
+            values.append(year_filter)
+        if keyword:
+            like = f"%{keyword}%"
+            where.append("(report_no like ? or project_name like ? or client_name like ? or location_brief like ?)")
+            values.extend([like, like, like, like])
+        clause = "where " + " and ".join(where) if where else ""
+        cur_year = str(datetime.now().year)
+        with db() as conn:
+            rows = conn.execute(
+                f"select * from appraisal_reports {clause} order by id desc limit 200",
+                values,
+            ).fetchall()
+            next_seq = self._suggest_next_report_seq(conn, year_filter or cur_year)
+        self.write_json(
+            {
+                "ok": True,
+                "reports": [appraisal_report_row_to_dict(r, summary_only=True) for r in rows],
+                "next_seq": next_seq,
+                "current_year": cur_year,
+            }
+        )
+
+    def handle_admin_get_report(self, report_id: int) -> None:
+        if not self.require_admin():
+            return
+        with db() as conn:
+            row = conn.execute("select * from appraisal_reports where id = ?", (report_id,)).fetchone()
+        if not row:
+            self.error_json(404, "评估报告记录不存在")
+            return
+        self.write_json({"ok": True, "report": appraisal_report_row_to_dict(row, summary_only=False)})
+
+    def handle_admin_save_report(self, report_id: int | None = None) -> None:
+        admin = self.require_admin()
+        if not admin:
+            return
+        payload = self.read_json()
+
+        template_type = str(payload.get("template_type") or "rent_comparison").strip()
+        if template_type not in REPORT_TEMPLATES:
+            template_type = "rent_comparison"
+        tpl_meta = REPORT_TEMPLATES[template_type]
+
+        report_year = str(payload.get("report_year") or datetime.now().year).strip()
+        report_seq = normalize_report_seq(payload.get("report_seq"))
+        report_no = str(payload.get("report_no") or "").strip() or build_report_no(report_year, report_seq)
+
+        client_name = str(payload.get("client_name") or "").strip()
+        location_brief = str(payload.get("location_brief") or "").strip()
+        project_name = str(payload.get("project_name") or "").strip()
+        if not project_name and location_brief:
+            project_name = f"{location_brief}市场租金价格评估"
+
+        if not project_name:
+            self.error_json(400, "请填写估价项目名称（或估价对象坐落概括）")
+            return
+        if not client_name:
+            self.error_json(400, "请填写估价委托人")
+            return
+
+        purpose = str(payload.get("purpose") or tpl_meta["default_purpose"]).strip()
+        survey_date = str(payload.get("survey_date") or "").strip()
+        issue_date = str(payload.get("issue_date") or "").strip()
+        rounding_mode = str(payload.get("rounding_mode") or "round").strip()
+        if rounding_mode not in ("round", "ceil"):
+            rounding_mode = "round"
+
+        build_year = str(payload.get("build_year") or "").strip()
+        property_attr = str(payload.get("property_attr") or "小区配套商业").strip()
+        land_mode = str(payload.get("land_mode") or "出让").strip()
+        land_usage = str(payload.get("land_usage") or "商服用地").strip()
+
+        raw_items = payload.get("items")
+        if not isinstance(raw_items, list) or not raw_items:
+            self.error_json(400, "请至少添加 1 处估价对象房产明细")
+            return
+        items_norm, total_area_fmt, total_rent_fmt = normalize_items_and_totals(raw_items, rounding_mode=rounding_mode)
+        if not any(it.get("name") for it in items_norm):
+            self.error_json(400, "请填写估价对象明细中的项目名称/房号")
+            return
+
+        raw_desc = payload.get("descriptions")
+        descriptions = raw_desc if isinstance(raw_desc, dict) else {}
+        if not any(str(v).strip() for v in descriptions.values()):
+            descriptions = generate_default_descriptions(
+                {
+                    "location_brief": location_brief,
+                    "build_year": build_year,
+                    "property_attr": property_attr,
+                    "land_mode": land_mode,
+                    "land_usage": land_usage,
+                    "items": items_norm,
+                }
+            )
+
+        raw_ap_ids = payload.get("appraiser_ids")
+        appraiser_ids: list[int] = []
+        if isinstance(raw_ap_ids, list):
+            for x in raw_ap_ids:
+                if str(x).isdigit():
+                    val = int(x)
+                    if val not in appraiser_ids:
+                        appraiser_ids.append(val)
+
+        clean_attachments = _enrich_report_attachments(payload.get("attachments"))
+        attachments_for_db: dict[str, list[dict]] = {}
+        for group, entries in clean_attachments.items():
+            attachments_for_db[group] = [
+                {
+                    "stored_name": e["stored_name"],
+                    "original_name": e["original_name"],
+                    "file_size": e["file_size"],
+                }
+                for e in entries
+            ]
+
+        timestamp = now_iso()
+        with db() as conn:
+            if report_id:
+                existing = conn.execute("select id from appraisal_reports where id = ?", (report_id,)).fetchone()
+                if not existing:
+                    self.error_json(404, "评估报告记录不存在")
+                    return
+                conn.execute(
+                    """
+                    update appraisal_reports set
+                        template_type = ?, report_year = ?, report_seq = ?, report_no = ?,
+                        project_name = ?, client_name = ?, location_brief = ?, purpose = ?,
+                        survey_date = ?, issue_date = ?, rounding_mode = ?, build_year = ?,
+                        property_attr = ?, land_mode = ?, land_usage = ?, items_json = ?,
+                        descriptions_json = ?, appraiser_ids_json = ?, attachments_json = ?,
+                        total_area = ?, total_rent = ?, updated_at = ?
+                    where id = ?
+                    """,
+                    (
+                        template_type,
+                        report_year,
+                        report_seq,
+                        report_no,
+                        project_name,
+                        client_name,
+                        location_brief,
+                        purpose,
+                        survey_date,
+                        issue_date,
+                        rounding_mode,
+                        build_year,
+                        property_attr,
+                        land_mode,
+                        land_usage,
+                        json.dumps(items_norm, ensure_ascii=False),
+                        json.dumps(descriptions, ensure_ascii=False),
+                        json.dumps(appraiser_ids, ensure_ascii=False),
+                        json.dumps(attachments_for_db, ensure_ascii=False),
+                        total_area_fmt,
+                        total_rent_fmt,
+                        timestamp,
+                        report_id,
+                    ),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    insert into appraisal_reports (
+                        template_type, report_year, report_seq, report_no,
+                        project_name, client_name, location_brief, purpose,
+                        survey_date, issue_date, rounding_mode, build_year,
+                        property_attr, land_mode, land_usage, items_json,
+                        descriptions_json, appraiser_ids_json, attachments_json,
+                        total_area, total_rent, created_by, created_at, updated_at
+                    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        template_type,
+                        report_year,
+                        report_seq,
+                        report_no,
+                        project_name,
+                        client_name,
+                        location_brief,
+                        purpose,
+                        survey_date,
+                        issue_date,
+                        rounding_mode,
+                        build_year,
+                        property_attr,
+                        land_mode,
+                        land_usage,
+                        json.dumps(items_norm, ensure_ascii=False),
+                        json.dumps(descriptions, ensure_ascii=False),
+                        json.dumps(appraiser_ids, ensure_ascii=False),
+                        json.dumps(attachments_for_db, ensure_ascii=False),
+                        total_area_fmt,
+                        total_rent_fmt,
+                        admin["username"],
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+                report_id = cur.lastrowid
+            row = conn.execute("select * from appraisal_reports where id = ?", (report_id,)).fetchone()
+            next_seq = self._suggest_next_report_seq(conn, report_year)
+
+        self.write_json(
+            {
+                "ok": True,
+                "report": appraisal_report_row_to_dict(row, summary_only=False),
+                "next_seq": next_seq,
+            }
+        )
+
+    def handle_admin_delete_report(self, report_id: int | None) -> None:
+        if not self.require_admin():
+            return
+        if not report_id:
+            self.error_json(400, "无效评估报告 ID")
+            return
+        candidate_files: set[str] = set()
+        still_referenced: set[str] = set()
+        with db() as conn:
+            row = conn.execute("select attachments_json from appraisal_reports where id = ?", (report_id,)).fetchone()
+            if not row:
+                self.error_json(404, "评估报告记录不存在")
+                return
+            try:
+                att = json.loads(row["attachments_json"] or "{}")
+            except ValueError:
+                att = {}
+            for entries in (att.values() if isinstance(att, dict) else []):
+                if isinstance(entries, list):
+                    for item in entries:
+                        sname = Path(str(item.get("stored_name") if isinstance(item, dict) else item)).name
+                        if sname:
+                            candidate_files.add(sname)
+            conn.execute("delete from appraisal_reports where id = ?", (report_id,))
+            if candidate_files:
+                other_rows = conn.execute("select attachments_json from appraisal_reports").fetchall()
+                for orow in other_rows:
+                    txt = orow["attachments_json"] or ""
+                    for sname in candidate_files:
+                        if sname in txt:
+                            still_referenced.add(sname)
+
+        for sname in candidate_files - still_referenced:
+            fpath = (REPORT_FILES_DIR / sname).resolve()
+            if fpath.parent == REPORT_FILES_DIR.resolve():
+                fpath.unlink(missing_ok=True)
+        self.write_json({"ok": True})
+
+    def handle_admin_export_report_docx(self, report_id: int) -> None:
+        if not self.require_admin():
+            return
+        with db() as conn:
+            row = conn.execute("select * from appraisal_reports where id = ?", (report_id,)).fetchone()
+            if not row:
+                self.error_json(404, "评估报告记录不存在")
+                return
+            report_dict = appraisal_report_row_to_dict(row, summary_only=False)
+            org = get_report_org_settings(conn)
+            ap_rows = conn.execute("select * from report_appraisers").fetchall()
+
+        ap_map = {r["id"]: report_appraiser_row_to_dict(r) for r in ap_rows}
+        selected_appraisers = [ap_map[aid] for aid in report_dict["appraiser_ids"] if aid in ap_map]
+        if not selected_appraisers:
+            selected_appraisers = [
+                report_appraiser_row_to_dict(r)
+                for r in ap_rows
+                if (r["status"] or "active") == "active"
+            ][:2]
+
+        resolved_attachments: dict[str, list[Path]] = {}
+        resolved_files_base = REPORT_FILES_DIR.resolve()
+        for group in REPORT_ATTACHMENT_GROUPS:
+            paths: list[Path] = []
+            for entry in report_dict["attachments"].get(group, []):
+                sname = Path(entry["stored_name"]).name
+                p = (REPORT_FILES_DIR / sname).resolve()
+                if p.parent == resolved_files_base and p.is_file():
+                    paths.append(p)
+            resolved_attachments[group] = paths
+
+        resolved_presets_base = REPORT_PRESETS_DIR.resolve()
+        org_lic_paths: list[Path] = []
+        if org.get("org_license_img"):
+            p = (REPORT_PRESETS_DIR / Path(org["org_license_img"]).name).resolve()
+            if p.parent == resolved_presets_base and p.is_file():
+                org_lic_paths.append(p)
+        resolved_attachments["org_license"] = org_lic_paths
+
+        org_qual_paths: list[Path] = []
+        if org.get("org_qual_img"):
+            p = (REPORT_PRESETS_DIR / Path(org["org_qual_img"]).name).resolve()
+            if p.parent == resolved_presets_base and p.is_file():
+                org_qual_paths.append(p)
+        resolved_attachments["org_qualification"] = org_qual_paths
+
+        ap_cert_paths: list[Path] = []
+        for ap in selected_appraisers:
+            cname = Path(ap.get("cert_stored_name") or "").name
+            if cname:
+                p = (REPORT_PRESETS_DIR / cname).resolve()
+                if p.parent == resolved_presets_base and p.is_file():
+                    ap_cert_paths.append(p)
+        resolved_attachments["appraiser_certs"] = ap_cert_paths
+
+        try:
+            docx_bytes = render_appraisal_report_docx(
+                report_data=report_dict,
+                org_config=org,
+                selected_appraisers=selected_appraisers,
+                resolved_attachments=resolved_attachments,
+            )
+        except Exception as exc:
+            self.error_json(500, f"生成 Word 报告失败：{exc}")
+            return
+
+        bad_chars = r'[\\/:*?"<>|\r\n]+'
+        safe_no = re.sub(bad_chars, "_", report_dict["report_no"]).strip()
+        safe_proj = re.sub(bad_chars, "_", report_dict["project_name"]).strip()[:40]
+        download_name = f"{safe_no}-{safe_proj}.docx" if safe_proj else f"{safe_no}.docx"
+        ascii_fallback = f"appraisal-report-{report_id}.docx"
+        encoded_name = quote(download_name, safe="")
+
+        self.send_response(200)
+        self.send_header(
+            "Content-Type",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+        self.send_header(
+            "Content-Disposition",
+            f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_name}',
+        )
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(docx_bytes)))
+        self.end_headers()
+        self.wfile.write(docx_bytes)
 
     def handle_save_article(self, article_id: int | None = None) -> None:
         if not self.require_admin():

@@ -30,6 +30,22 @@ const state = {
     submissions: [],
     members: [],
     downloadLogs: [],
+    reports: [],
+    reportNextSeq: "001",
+    reportCurrentYear: String(new Date().getFullYear()),
+    reportPresets: {
+        templates: [],
+        org: {},
+        appraisers: [],
+    },
+    reportAttachments: {
+        site_photos: [],
+        client_license: [],
+        property_certs: [],
+        purchase_contracts: [],
+    },
+    reportInitialized: false,
+    reportNoCustom: false,
     currentView: "dashboard",
     selectedMaterialArticleIds: new Set(),
     selectedArticleMaterialIds: new Set(),
@@ -78,6 +94,7 @@ const viewTitle = document.querySelector("#viewTitle");
 const viewHint = document.querySelector("#viewHint");
 const panels = {
     dashboard: document.querySelector("#dashboardPanel"),
+    reports: document.querySelector("#reportsPanel"),
     articles: document.querySelector("#articlesPanel"),
     inquiries: document.querySelector("#inquiriesPanel"),
     materials: document.querySelector("#materialsPanel"),
@@ -362,6 +379,7 @@ function switchView(view) {
 
     const titles = {
         dashboard: ["工作台", "管理公告、动态、招商信息和案例内容。"],
+        reports: ["评估报告生成", "录入现场查勘信息、动态标的测算表与照片证照，一键导出原版排版 Word (.docx) 评估报告。"],
         articles: ["内容管理", "筛选、编辑、发布或下架内容。"],
         inquiries: ["客户需求", "查看官网表单提交，并记录后续联系状态。"],
         materials: ["响应文件管理", "批量上传通用模板与响应文件，支持多选关联公告。"],
@@ -376,6 +394,9 @@ function switchView(view) {
 
     if (view === "dashboard" || view === "articles") {
         loadArticles();
+    }
+    if (view === "reports") {
+        initReportsView();
     }
     if (view === "inquiries") {
         loadInquiries();
@@ -2079,6 +2100,936 @@ document.querySelector("#accessRows").addEventListener("click", async (event) =>
         await loadAccessList();
     } catch (error) {
         showMessage(msg, error.message, true);
+    }
+});
+
+// ==================== 房地产评估报告自动生成模块 ====================
+const REPORT_ATT_GROUPS = ["site_photos", "client_license", "property_certs", "purchase_contracts"];
+const CN_YEAR_DIGITS = { "0": "0", "1": "一", "2": "二", "3": "三", "4": "四", "5": "五", "6": "六", "7": "七", "8": "八", "9": "九" };
+
+function intToCnUnder100(num) {
+    const ones = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+    if (num <= 0) return "0";
+    if (num < 10) return ones[num];
+    if (num === 10) return "十";
+    if (num < 20) return "十" + ones[num % 10];
+    return ones[Math.floor(num / 10)] + "十" + ones[num % 10];
+}
+
+function formatIsoDateCn(isoStr) {
+    const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec((isoStr || "").trim());
+    if (!m) return "—";
+    return `${Number(m[1])}年${Number(m[2])}月${Number(m[3])}日`;
+}
+
+function formatIsoDateUpper(isoStr) {
+    const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec((isoStr || "").trim());
+    if (!m) return "—";
+    const y = m[1].split("").map((ch) => CN_YEAR_DIGITS[ch] || ch).join("");
+    const mo = intToCnUnder100(Number(m[2]));
+    const d = intToCnUnder100(Number(m[3]));
+    return `${y}年${mo}月${d}日`;
+}
+
+function normalizeSeqJs(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "001";
+    if (/^\d+$/.test(s) && s.length < 3) return s.padStart(3, "0");
+    return s;
+}
+
+function buildReportNoJs(year, seq) {
+    const y = String(year || new Date().getFullYear()).trim();
+    const s = normalizeSeqJs(seq);
+    return `鲁众信房估字[${y}]第（${s}）号`;
+}
+
+function updateReportHeaderPreviews() {
+    const form = document.querySelector("#reportBuilderForm");
+    if (!form) return;
+    const year = form.elements.report_year.value.trim();
+    const seq = form.elements.report_seq.value.trim();
+    if (!state.reportNoCustom) {
+        form.elements.report_no.value = buildReportNoJs(year, seq);
+    }
+    const badge = document.querySelector("#reportLiveNoBadge");
+    if (badge) {
+        badge.textContent = form.elements.report_no.value.trim() || buildReportNoJs(year, seq);
+    }
+
+    const surveyVal = form.elements.survey_date.value;
+    const issueVal = form.elements.issue_date.value;
+    const sCn = formatIsoDateCn(surveyVal);
+    const iCn = formatIsoDateCn(issueVal);
+    const iUpper = formatIsoDateUpper(issueVal);
+    const period = (sCn !== "—" && iCn !== "—") ? `${sCn}至${iCn}` : "—";
+    const bar = document.querySelector("#reportDatePreviewBar");
+    if (bar) {
+        bar.textContent = `价值时点：${sCn} ｜ 封面及落款日期：${iUpper} ｜ 报告有效期起算：${iCn} ｜ 估价作业期：${period}`;
+    }
+}
+
+function calcRowAnnualRent(areaVal, priceVal, roundingMode) {
+    const area = Number(areaVal);
+    const price = Number(priceVal);
+    if (!Number.isFinite(area) || !Number.isFinite(price) || area <= 0 || price <= 0) {
+        return 0;
+    }
+    const raw = Number((area * price * 365).toFixed(6));
+    if (roundingMode === "ceil") {
+        return Math.ceil(raw - 1e-9);
+    }
+    return Math.floor(raw + 0.5 + 1e-9);
+}
+
+function updateReportItemTotals() {
+    const tbody = document.querySelector("#reportItemsBody");
+    if (!tbody) return;
+    const rows = Array.from(tbody.querySelectorAll("tr"));
+    let totalArea = 0;
+    let totalRent = 0;
+    rows.forEach((tr, idx) => {
+        const seqCell = tr.querySelector(".item-seq-cell");
+        if (seqCell) seqCell.textContent = String(idx + 1);
+        const area = parseFloat(tr.querySelector('[data-item-field="area"]')?.value || "0");
+        const rent = parseFloat(tr.querySelector('[data-item-field="annual_rent"]')?.value || "0");
+        if (Number.isFinite(area)) totalArea += area;
+        if (Number.isFinite(rent)) totalRent += rent;
+    });
+    const areaCell = document.querySelector("#reportTotalAreaCell");
+    const rentCell = document.querySelector("#reportTotalRentCell");
+    if (areaCell) areaCell.textContent = `${totalArea.toFixed(2)} ㎡`;
+    if (rentCell) {
+        const rentText = Number.isInteger(totalRent) ? String(totalRent) : totalRent.toFixed(2);
+        rentCell.textContent = `${rentText} 元/年`;
+    }
+}
+
+function addReportItemRow(item = {}) {
+    const tbody = document.querySelector("#reportItemsBody");
+    if (!tbody) return;
+    const tr = document.createElement("tr");
+    const isManual = item.manual_rent ? "1" : "0";
+    tr.dataset.manualRent = isManual;
+    tr.innerHTML = `
+        <td class="item-seq-cell" style="padding-top:14px;font-weight:700;color:var(--navy);">1</td>
+        <td><input type="text" data-item-field="name" value="${escapeHtml(item.name || "")}" placeholder="如：国运花苑7号楼301室"></td>
+        <td>
+            <input type="text" data-item-field="cert_no" value="${escapeHtml(item.cert_no || "")}" placeholder="鲁(2024)...号">
+            <button type="button" class="mini-link-btn" data-fill-nocert="1">填“暂未办证”</button>
+        </td>
+        <td><input type="text" data-item-field="structure" value="${escapeHtml(item.structure || "钢混")}"></td>
+        <td><input type="text" data-item-field="usage" value="${escapeHtml(item.usage || "商业")}"></td>
+        <td><input type="text" data-item-field="floors" value="${escapeHtml(item.floors || "")}" placeholder="3/29"></td>
+        <td><input type="number" step="0.01" min="0" data-item-field="area" value="${item.area !== undefined && item.area !== "" ? escapeHtml(String(item.area)) : ""}" placeholder="0.00"></td>
+        <td><input type="number" step="0.0001" min="0" data-item-field="unit_price" value="${item.unit_price !== undefined && item.unit_price !== "" ? escapeHtml(String(item.unit_price)) : ""}" placeholder="0.25"></td>
+        <td><input type="number" step="1" min="0" data-item-field="annual_rent" value="${item.annual_rent !== undefined && item.annual_rent !== "" ? escapeHtml(String(item.annual_rent)) : ""}" placeholder="自动计算"></td>
+        <td><input type="text" data-item-field="interior_note" value="${escapeHtml(item.interior_note || "")}" placeholder="如：毛坯水泥地面，无专用电梯"></td>
+        <td><input type="text" data-item-field="remark" value="${escapeHtml(item.remark || "")}"></td>
+        <td><button type="button" class="admin-btn danger sm" data-remove-report-item="1">删</button></td>
+    `;
+    tbody.appendChild(tr);
+
+    if ((item.annual_rent === undefined || item.annual_rent === "") && item.area && item.unit_price) {
+        const mode = document.querySelector("#reportRoundingMode")?.value || "round";
+        tr.querySelector('[data-item-field="annual_rent"]').value = String(
+            calcRowAnnualRent(item.area, item.unit_price, mode)
+        );
+    }
+    updateReportItemTotals();
+}
+
+function collectReportItemsFromTable() {
+    const tbody = document.querySelector("#reportItemsBody");
+    if (!tbody) return [];
+    return Array.from(tbody.querySelectorAll("tr")).map((tr) => ({
+        name: tr.querySelector('[data-item-field="name"]').value.trim(),
+        cert_no: tr.querySelector('[data-item-field="cert_no"]').value.trim(),
+        structure: tr.querySelector('[data-item-field="structure"]').value.trim() || "钢混",
+        usage: tr.querySelector('[data-item-field="usage"]').value.trim() || "商业",
+        floors: tr.querySelector('[data-item-field="floors"]').value.trim(),
+        area: tr.querySelector('[data-item-field="area"]').value.trim() || "0",
+        unit_price: tr.querySelector('[data-item-field="unit_price"]').value.trim() || "0",
+        annual_rent: tr.querySelector('[data-item-field="annual_rent"]').value.trim(),
+        manual_rent: tr.dataset.manualRent === "1",
+        interior_note: tr.querySelector('[data-item-field="interior_note"]').value.trim(),
+        remark: tr.querySelector('[data-item-field="remark"]').value.trim(),
+    }));
+}
+
+function renderReportAttachmentGroup(group) {
+    const listEl = document.querySelector(`[data-att-list="${group}"]`);
+    const countEl = document.querySelector(`[data-att-count="${group}"]`);
+    const items = state.reportAttachments[group] || [];
+    if (countEl) {
+        countEl.textContent = `${items.length} 张`;
+    }
+    if (!listEl) return;
+    if (!items.length) {
+        listEl.innerHTML = "";
+        return;
+    }
+    listEl.innerHTML = items.map((entry, idx) => `
+        <div class="report-thumb-item">
+            <a href="${escapeHtml(entry.url)}" target="_blank" rel="noopener" title="点击查看大图">
+                <img src="${escapeHtml(entry.url)}" alt="${escapeHtml(entry.original_name)}">
+            </a>
+            <div class="report-thumb-name" title="${escapeHtml(entry.original_name)}">${idx + 1}. ${escapeHtml(entry.original_name)}</div>
+            <div class="report-thumb-actions">
+                <button type="button" data-att-move="-1" data-att-grp="${group}" data-att-idx="${idx}" ${idx === 0 ? "disabled" : ""} title="前移">←</button>
+                <button type="button" data-att-move="1" data-att-grp="${group}" data-att-idx="${idx}" ${idx === items.length - 1 ? "disabled" : ""} title="后移">→</button>
+                <button type="button" class="rm" data-att-rm="1" data-att-grp="${group}" data-att-idx="${idx}" title="移除">×</button>
+            </div>
+        </div>
+    `).join("");
+}
+
+function renderAllReportAttachmentGroups() {
+    REPORT_ATT_GROUPS.forEach(renderReportAttachmentGroup);
+}
+
+async function uploadReportAttachmentFiles(group, fileList) {
+    const files = Array.from(fileList || []).filter((f) => f && f.type.startsWith("image/"));
+    if (!files.length) return;
+    const statusEl = document.querySelector(`[data-att-status="${group}"]`);
+
+    try {
+        for (let i = 0; i < files.length; i += 1) {
+            if (statusEl) {
+                statusEl.textContent = `正在压缩并上传图片 (${i + 1}/${files.length})：${files[i].name} ...`;
+            }
+            const normalized = await normalizeImageFile(files[i], 1800);
+            const fd = new FormData();
+            fd.append("files", normalized, files[i].name);
+            const resp = await fetch("/api/admin/report-files", {
+                method: "POST",
+                body: fd,
+                credentials: "same-origin",
+            });
+            const data = await resp.json();
+            if (!resp.ok || data.ok === false) {
+                throw new Error(data.message || "图片上传失败");
+            }
+            if (Array.isArray(data.files)) {
+                state.reportAttachments[group].push(...data.files);
+            }
+            renderReportAttachmentGroup(group);
+        }
+        if (statusEl) {
+            statusEl.textContent = `已成功上传 ${files.length} 张图片（当前共 ${state.reportAttachments[group].length} 张）。`;
+        }
+    } catch (error) {
+        if (statusEl) {
+            statusEl.textContent = `上传出错：${error.message}`;
+        }
+        showMessage(document.querySelector("#reportFormMessage"), error.message, true);
+    }
+}
+
+function renderReportAppraiserCheckboxes(selectedIds = null) {
+    const wrap = document.querySelector("#reportAppraiserCheckList");
+    if (!wrap) return;
+    const activeAps = (state.reportPresets.appraisers || []).filter((ap) => ap.status === "active");
+    if (!activeAps.length) {
+        wrap.innerHTML = '<span class="field-note">暂无可用注册估价师，请点击上方“管理机构与估价师证照库”添加。</span>';
+        return;
+    }
+    let chosenSet;
+    if (Array.isArray(selectedIds) && selectedIds.length) {
+        chosenSet = new Set(selectedIds.map(Number));
+    } else if (selectedIds === null) {
+        const currentChecked = Array.from(wrap.querySelectorAll('input[type="checkbox"]:checked')).map((el) => Number(el.value));
+        chosenSet = currentChecked.length ? new Set(currentChecked) : new Set(activeAps.slice(0, 2).map((a) => a.id));
+    } else {
+        chosenSet = new Set(activeAps.slice(0, 2).map((a) => a.id));
+    }
+
+    wrap.innerHTML = activeAps.map((ap) => `
+        <label class="appraiser-chip">
+            <input type="checkbox" name="appraiser_id" value="${ap.id}" ${chosenSet.has(ap.id) ? "checked" : ""}>
+            <span>${escapeHtml(ap.name)}（${escapeHtml(ap.reg_no)}）${ap.cert_url ? "" : " [未传证书]"}</span>
+        </label>
+    `).join("");
+}
+
+function renderReportPresetForms() {
+    const org = state.reportPresets.org || {};
+    const orgForm = document.querySelector("#reportOrgPresetForm");
+    if (orgForm) {
+        ["org_name", "org_phone", "org_address", "org_credit_code", "org_legal_rep", "org_grade", "org_cert_no", "org_valid_from", "org_valid_to"].forEach((k) => {
+            if (orgForm.elements[k]) {
+                orgForm.elements[k].value = org[k] || "";
+            }
+        });
+        const licImg = document.querySelector("#orgLicensePreview");
+        if (licImg) {
+            if (org.org_license_url) {
+                licImg.src = org.org_license_url;
+                licImg.classList.remove("hidden");
+            } else {
+                licImg.classList.add("hidden");
+            }
+        }
+        const qualImg = document.querySelector("#orgQualPreview");
+        if (qualImg) {
+            if (org.org_qual_url) {
+                qualImg.src = org.org_qual_url;
+                qualImg.classList.remove("hidden");
+            } else {
+                qualImg.classList.add("hidden");
+            }
+        }
+    }
+
+    const apRows = document.querySelector("#reportAppraiserRows");
+    if (apRows) {
+        const list = state.reportPresets.appraisers || [];
+        if (!list.length) {
+            apRows.innerHTML = '<tr><td colspan="5">暂无估价师记录。</td></tr>';
+        } else {
+            apRows.innerHTML = list.map((ap) => `
+                <tr>
+                    <td><strong>${escapeHtml(ap.name)}</strong></td>
+                    <td><code>${escapeHtml(ap.reg_no)}</code></td>
+                    <td>${ap.cert_url ? `<a href="${escapeHtml(ap.cert_url)}" target="_blank" rel="noopener"><img class="preset-cert-preview" src="${escapeHtml(ap.cert_url)}" alt="${escapeHtml(ap.name)}"></a>` : '<span class="field-note">未上传证书</span>'}</td>
+                    <td><span class="status-pill ${ap.status === "active" ? "active" : "disabled"}">${ap.status === "active" ? "启用" : "停用"}</span> · 排序 ${ap.sort_order}</td>
+                    <td>
+                        <div class="inline-actions">
+                            <button type="button" class="admin-btn light sm" data-edit-appraiser="${ap.id}">编辑 / 换证</button>
+                            <button type="button" class="admin-btn danger sm" data-delete-appraiser="${ap.id}">删除</button>
+                        </div>
+                    </td>
+                </tr>
+            `).join("");
+        }
+    }
+}
+
+async function loadReportPresets() {
+    const data = await request("/api/admin/report-presets");
+    state.reportPresets = {
+        templates: data.templates || [],
+        org: data.org || {},
+        appraisers: data.appraisers || [],
+    };
+    const tplSelect = document.querySelector('#reportBuilderForm select[name="template_type"]');
+    if (tplSelect && state.reportPresets.templates.length) {
+        const prev = tplSelect.value;
+        tplSelect.innerHTML = state.reportPresets.templates.map((t) =>
+            `<option value="${escapeHtml(t.code)}">${escapeHtml(t.name)}</option>`
+        ).join("");
+        if (prev) tplSelect.value = prev;
+    }
+    renderReportPresetForms();
+    renderReportAppraiserCheckboxes(null);
+}
+
+async function loadReportList() {
+    const q = (document.querySelector("#reportHistorySearch")?.value || "").trim();
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    const data = await request(`/api/admin/reports?${params.toString()}`);
+    state.reports = data.reports || [];
+    state.reportNextSeq = data.next_seq || "001";
+    state.reportCurrentYear = data.current_year || String(new Date().getFullYear());
+    renderReportHistoryRows();
+}
+
+function renderReportHistoryRows() {
+    const tbody = document.querySelector("#reportHistoryRows");
+    if (!tbody) return;
+    if (!state.reports.length) {
+        tbody.innerHTML = '<tr><td colspan="5">暂无已保存的评估报告记录，可在下方直接填写并导出第一份报告。</td></tr>';
+        return;
+    }
+    tbody.innerHTML = state.reports.map((r) => `
+        <tr>
+            <td><strong>${escapeHtml(r.report_no)}</strong></td>
+            <td>
+                <strong>${escapeHtml(r.project_name)}</strong>
+                <br><span class="field-note">委托人：${escapeHtml(r.client_name || "-")} ｜ 查勘日：${escapeHtml(r.survey_date || "-")}</span>
+            </td>
+            <td>
+                ${r.item_count || 0} 处房产
+                <br><span class="field-note">总面积：${escapeHtml(r.total_area)} ㎡ ｜ 年租金：¥ ${escapeHtml(r.total_rent)}</span>
+            </td>
+            <td>${escapeHtml(formatDateTime(r.updated_at))}</td>
+            <td>
+                <div class="inline-actions">
+                    <a class="admin-btn success sm" href="/api/admin/reports/${r.id}/export.docx">下载 Word</a>
+                    <button class="admin-btn light sm" type="button" data-edit-report="${r.id}">编辑</button>
+                    <button class="admin-btn light sm" type="button" data-copy-report="${r.id}">复制新建</button>
+                    <button class="admin-btn danger sm" type="button" data-delete-report="${r.id}">删除</button>
+                </div>
+            </td>
+        </tr>
+    `).join("");
+}
+
+function resetReportBuilderForm() {
+    const form = document.querySelector("#reportBuilderForm");
+    if (!form) return;
+    form.reset();
+    form.elements.id.value = "";
+    state.reportNoCustom = false;
+    const today = new Date().toISOString().slice(0, 10);
+    form.elements.report_year.value = state.reportCurrentYear || String(new Date().getFullYear());
+    form.elements.report_seq.value = state.reportNextSeq || "001";
+    form.elements.purpose.value = "为委托方确定房地产出租租金价格提供参考依据。";
+    form.elements.survey_date.value = today;
+    form.elements.issue_date.value = today;
+    form.elements.rounding_mode.value = "round";
+    form.elements.property_attr.value = "小区配套商业";
+    form.elements.land_mode.value = "出让";
+    form.elements.land_usage.value = "商服用地";
+
+    const tbody = document.querySelector("#reportItemsBody");
+    if (tbody) tbody.innerHTML = "";
+    addReportItemRow({});
+
+    state.reportAttachments = {
+        site_photos: [],
+        client_license: [],
+        property_certs: [],
+        purchase_contracts: [],
+    };
+    renderAllReportAttachmentGroups();
+    renderReportAppraiserCheckboxes([]);
+    updateReportHeaderPreviews();
+    const titleEl = document.querySelector("#reportFormModeTitle");
+    if (titleEl) titleEl.textContent = "新建评估报告";
+    showMessage(document.querySelector("#reportFormMessage"), "");
+}
+
+function fillReportBuilderForm(rep, isCopy = false) {
+    const form = document.querySelector("#reportBuilderForm");
+    if (!form) return;
+    form.reset();
+    form.elements.id.value = isCopy ? "" : String(rep.id || "");
+    form.elements.template_type.value = rep.template_type || "rent_comparison";
+    form.elements.report_year.value = isCopy ? (state.reportCurrentYear || rep.report_year) : (rep.report_year || "");
+    form.elements.report_seq.value = isCopy ? (state.reportNextSeq || "001") : (rep.report_seq || "");
+    state.reportNoCustom = false;
+    if (!isCopy && rep.report_no && rep.report_no !== buildReportNoJs(rep.report_year, rep.report_seq)) {
+        state.reportNoCustom = true;
+        form.elements.report_no.value = rep.report_no;
+    }
+    form.elements.client_name.value = rep.client_name || "";
+    form.elements.location_brief.value = rep.location_brief || "";
+    form.elements.project_name.value = rep.project_name || "";
+    form.elements.purpose.value = rep.purpose || "为委托方确定房地产出租租金价格提供参考依据。";
+    form.elements.survey_date.value = rep.survey_date || new Date().toISOString().slice(0, 10);
+    form.elements.issue_date.value = rep.issue_date || new Date().toISOString().slice(0, 10);
+    form.elements.rounding_mode.value = rep.rounding_mode || "round";
+    form.elements.build_year.value = rep.build_year || "";
+    form.elements.property_attr.value = rep.property_attr || "小区配套商业";
+    form.elements.land_mode.value = rep.land_mode || "出让";
+    form.elements.land_usage.value = rep.land_usage || "商服用地";
+
+    const desc = rep.descriptions || {};
+    ["desc_location", "desc_physical_basic", "desc_physical_maint", "desc_physical_facility", "desc_rights", "desc_summary"].forEach((k) => {
+        if (form.elements[k]) {
+            form.elements[k].value = desc[k] || "";
+        }
+    });
+
+    const tbody = document.querySelector("#reportItemsBody");
+    if (tbody) tbody.innerHTML = "";
+    const items = Array.isArray(rep.items) && rep.items.length ? rep.items : [{}];
+    items.forEach((it) => addReportItemRow(it));
+
+    state.reportAttachments = {
+        site_photos: [...((rep.attachments && rep.attachments.site_photos) || [])],
+        client_license: [...((rep.attachments && rep.attachments.client_license) || [])],
+        property_certs: [...((rep.attachments && rep.attachments.property_certs) || [])],
+        purchase_contracts: [...((rep.attachments && rep.attachments.purchase_contracts) || [])],
+    };
+    renderAllReportAttachmentGroups();
+    renderReportAppraiserCheckboxes(rep.appraiser_ids || []);
+    updateReportHeaderPreviews();
+
+    const titleEl = document.querySelector("#reportFormModeTitle");
+    if (titleEl) {
+        titleEl.textContent = isCopy
+            ? `复制新建报告（源自 ${rep.report_no || "示例数据"}，附件已保留可增删）`
+            : `正在编辑：${rep.report_no}`;
+    }
+    showMessage(document.querySelector("#reportFormMessage"), "");
+    document.querySelector("#reportBuilderCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function initReportsView() {
+    try {
+        await Promise.all([loadReportPresets(), loadReportList()]);
+        if (!state.reportInitialized) {
+            state.reportInitialized = true;
+            resetReportBuilderForm();
+        }
+    } catch (error) {
+        showMessage(document.querySelector("#reportListMessage"), error.message, true);
+    }
+}
+
+function collectReportFormPayload() {
+    const form = document.querySelector("#reportBuilderForm");
+    const checkedAppraisers = Array.from(
+        document.querySelectorAll('#reportAppraiserCheckList input[name="appraiser_id"]:checked')
+    ).map((el) => Number(el.value));
+
+    return {
+        template_type: form.elements.template_type.value,
+        report_year: form.elements.report_year.value.trim(),
+        report_seq: form.elements.report_seq.value.trim(),
+        report_no: form.elements.report_no.value.trim(),
+        client_name: form.elements.client_name.value.trim(),
+        location_brief: form.elements.location_brief.value.trim(),
+        project_name: form.elements.project_name.value.trim(),
+        purpose: form.elements.purpose.value.trim(),
+        survey_date: form.elements.survey_date.value,
+        issue_date: form.elements.issue_date.value,
+        rounding_mode: form.elements.rounding_mode.value,
+        build_year: form.elements.build_year.value.trim(),
+        property_attr: form.elements.property_attr.value,
+        land_mode: form.elements.land_mode.value,
+        land_usage: form.elements.land_usage.value,
+        appraiser_ids: checkedAppraisers,
+        items: collectReportItemsFromTable(),
+        descriptions: {
+            desc_location: form.elements.desc_location.value.trim(),
+            desc_physical_basic: form.elements.desc_physical_basic.value.trim(),
+            desc_physical_maint: form.elements.desc_physical_maint.value.trim(),
+            desc_physical_facility: form.elements.desc_physical_facility.value.trim(),
+            desc_rights: form.elements.desc_rights.value.trim(),
+            desc_summary: form.elements.desc_summary.value.trim(),
+        },
+        attachments: state.reportAttachments,
+    };
+}
+
+async function saveReportAndMaybeExport(shouldExport = false) {
+    const form = document.querySelector("#reportBuilderForm");
+    const msg = document.querySelector("#reportFormMessage");
+    const reportId = form.elements.id.value.trim();
+    const payload = collectReportFormPayload();
+
+    showMessage(msg, shouldExport ? "正在保存记录并生成 Word 报告 (.docx)..." : "正在保存评估报告...");
+    try {
+        const url = reportId ? `/api/admin/reports/${reportId}` : "/api/admin/reports";
+        const method = reportId ? "PUT" : "POST";
+        const data = await request(url, {
+            method,
+            body: JSON.stringify(payload),
+        });
+        const saved = data.report;
+        form.elements.id.value = String(saved.id);
+        form.elements.report_seq.value = saved.report_seq;
+        form.elements.report_no.value = saved.report_no;
+        const titleEl = document.querySelector("#reportFormModeTitle");
+        if (titleEl) titleEl.textContent = `正在编辑：${saved.report_no}`;
+        updateReportHeaderPreviews();
+        await loadReportList();
+
+        if (shouldExport) {
+            showMessage(msg, `报告 ${saved.report_no} 已保存，正在下载 Word 文档...`);
+            window.location.href = `/api/admin/reports/${saved.id}/export.docx`;
+        } else {
+            showMessage(msg, `报告 ${saved.report_no} 已保存成功。`);
+        }
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    }
+}
+
+document.querySelector("#newReportBtn")?.addEventListener("click", () => {
+    resetReportBuilderForm();
+    document.querySelector("#reportBuilderCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
+});
+
+document.querySelector("#resetReportFormBtn")?.addEventListener("click", () => {
+    if (confirm("确定清空当前表单并重置为新建报告吗？")) {
+        resetReportBuilderForm();
+    }
+});
+
+document.querySelector("#fillSampleReportBtn")?.addEventListener("click", async () => {
+    const sample = {
+        template_type: "rent_comparison",
+        report_year: state.reportCurrentYear || "2026",
+        report_seq: state.reportNextSeq || "080",
+        client_name: "枣庄港航贸易集团有限公司",
+        location_brief: "枣庄市薛城区光明大道3666号国运花苑7号楼301室、8号楼301室及8号楼101室三处商业房地产",
+        project_name: "枣庄市薛城区光明大道3666号国运花苑7号楼301商业房地产、8号楼301商业房地产及8号楼101商业房地产市场租金价格评估",
+        purpose: "为委托方确定房地产出租租金价格提供参考依据。",
+        survey_date: "2026-12-02",
+        issue_date: "2026-12-07",
+        rounding_mode: "ceil",
+        build_year: "2013",
+        property_attr: "小区配套商业",
+        land_mode: "出让",
+        land_usage: "商服用地",
+        items: [
+            {
+                name: "国运花苑7号楼301室",
+                cert_no: "鲁（2024）枣庄市不动产权第4007396号",
+                structure: "钢混",
+                usage: "商业",
+                floors: "3/29",
+                area: "710.00",
+                unit_price: "0.25",
+                annual_rent: "64788",
+                interior_note: "室内为毛坯状态，水泥砂浆地面，未设置吊顶，无独立临街门面及专用电梯，人员通达主要依靠内部公共楼梯",
+            },
+            {
+                name: "国运花苑8号楼301室",
+                cert_no: "鲁（2024）枣庄市不动产权第4007398号",
+                structure: "钢混",
+                usage: "商业",
+                floors: "3/29",
+                area: "1310.52",
+                unit_price: "0.25",
+                annual_rent: "119585",
+                interior_note: "同为毛坯空置状态，无独立临街门面及对外出入口，客流导入能力较弱",
+            },
+            {
+                name: "国运花苑8号楼101室",
+                cert_no: "暂未办理产权证书",
+                structure: "钢混",
+                usage: "商业",
+                floors: "1-2/29",
+                area: "424.99",
+                unit_price: "0.48",
+                annual_rent: "74459",
+                interior_note: "室内为瓷砖地面，已实施简单装饰装修，周边场地平整空旷，停车条件相对便利",
+            },
+        ],
+        descriptions: {},
+        attachments: { site_photos: [], client_license: [], property_certs: [], purchase_contracts: [] },
+    };
+    try {
+        const res = await request("/api/admin/reports/draft-descriptions", {
+            method: "POST",
+            body: JSON.stringify(sample),
+        });
+        sample.descriptions = res.descriptions || {};
+    } catch (_) {}
+    fillReportBuilderForm(sample, true);
+    const titleEl = document.querySelector("#reportFormModeTitle");
+    if (titleEl) titleEl.textContent = "新建评估报告（已填入国运花苑示例数据）";
+});
+
+document.querySelector("#toggleReportPresetsBtn")?.addEventListener("click", () => {
+    document.querySelector("#reportPresetsCard")?.classList.toggle("hidden");
+});
+document.querySelector("#closeReportPresetsBtn")?.addEventListener("click", () => {
+    document.querySelector("#reportPresetsCard")?.classList.add("hidden");
+});
+
+document.querySelector("#refreshReportsBtn")?.addEventListener("click", loadReportList);
+document.querySelector("#reportHistorySearch")?.addEventListener("input", loadReportList);
+
+document.querySelector("#reportYearInput")?.addEventListener("input", () => {
+    state.reportNoCustom = false;
+    updateReportHeaderPreviews();
+});
+document.querySelector("#reportSeqInput")?.addEventListener("input", () => {
+    state.reportNoCustom = false;
+    updateReportHeaderPreviews();
+});
+document.querySelector("#reportNoInput")?.addEventListener("input", () => {
+    state.reportNoCustom = true;
+    const badge = document.querySelector("#reportLiveNoBadge");
+    if (badge) badge.textContent = document.querySelector("#reportNoInput").value.trim();
+});
+document.querySelector("#reportSurveyDateInput")?.addEventListener("change", updateReportHeaderPreviews);
+document.querySelector("#reportIssueDateInput")?.addEventListener("change", updateReportHeaderPreviews);
+
+document.querySelector("#autoFillProjectNameBtn")?.addEventListener("click", () => {
+    const loc = document.querySelector("#reportLocationInput")?.value.trim() || "";
+    if (!loc) {
+        alert("请先填写上方的“估价对象坐落概括”。");
+        return;
+    }
+    const target = document.querySelector("#reportProjectNameInput");
+    if (target) {
+        target.value = loc.endsWith("评估") ? loc : `${loc}市场租金价格评估`;
+    }
+});
+
+document.querySelector("#addReportItemRowBtn")?.addEventListener("click", () => addReportItemRow({}));
+
+document.querySelector("#recalcAllReportItemsBtn")?.addEventListener("click", () => {
+    const mode = document.querySelector("#reportRoundingMode")?.value || "round";
+    document.querySelectorAll("#reportItemsBody tr").forEach((tr) => {
+        tr.dataset.manualRent = "0";
+        const area = tr.querySelector('[data-item-field="area"]').value;
+        const price = tr.querySelector('[data-item-field="unit_price"]').value;
+        if (area || price) {
+            tr.querySelector('[data-item-field="annual_rent"]').value = String(calcRowAnnualRent(area, price, mode));
+        }
+    });
+    updateReportItemTotals();
+});
+
+document.querySelector("#reportRoundingMode")?.addEventListener("change", (event) => {
+    const mode = event.target.value || "round";
+    document.querySelectorAll("#reportItemsBody tr").forEach((tr) => {
+        if (tr.dataset.manualRent === "1") return;
+        const area = tr.querySelector('[data-item-field="area"]').value;
+        const price = tr.querySelector('[data-item-field="unit_price"]').value;
+        if (area || price) {
+            tr.querySelector('[data-item-field="annual_rent"]').value = String(calcRowAnnualRent(area, price, mode));
+        }
+    });
+    updateReportItemTotals();
+});
+
+document.querySelector("#reportItemsBody")?.addEventListener("input", (event) => {
+    const field = event.target.dataset.itemField;
+    if (!field) return;
+    const tr = event.target.closest("tr");
+    if (!tr) return;
+    const mode = document.querySelector("#reportRoundingMode")?.value || "round";
+    if (field === "area" || field === "unit_price") {
+        if (tr.dataset.manualRent !== "1") {
+            const area = tr.querySelector('[data-item-field="area"]').value;
+            const price = tr.querySelector('[data-item-field="unit_price"]').value;
+            tr.querySelector('[data-item-field="annual_rent"]').value =
+                (area && price) ? String(calcRowAnnualRent(area, price, mode)) : "";
+        }
+        updateReportItemTotals();
+    } else if (field === "annual_rent") {
+        tr.dataset.manualRent = event.target.value.trim() !== "" ? "1" : "0";
+        updateReportItemTotals();
+    }
+});
+
+document.querySelector("#reportItemsBody")?.addEventListener("click", (event) => {
+    if (event.target.dataset.fillNocert) {
+        const tr = event.target.closest("tr");
+        if (tr) {
+            tr.querySelector('[data-item-field="cert_no"]').value = "暂未办理产权证书";
+        }
+        return;
+    }
+    if (event.target.dataset.removeReportItem) {
+        const tbody = document.querySelector("#reportItemsBody");
+        if (tbody.querySelectorAll("tr").length <= 1) {
+            alert("至少需保留 1 处估价对象明细。");
+            return;
+        }
+        event.target.closest("tr")?.remove();
+        updateReportItemTotals();
+    }
+});
+
+document.querySelector("#generateReportDescBtn")?.addEventListener("click", async () => {
+    const form = document.querySelector("#reportBuilderForm");
+    const msg = document.querySelector("#reportFormMessage");
+    const hasExisting = ["desc_location", "desc_physical_basic", "desc_physical_maint", "desc_physical_facility", "desc_rights", "desc_summary"]
+        .some((k) => form.elements[k].value.trim() !== "");
+    if (hasExisting && !confirm("当前描述框中已有内容，确定按最新坐落和明细表重新生成初稿并覆盖吗？")) {
+        return;
+    }
+    try {
+        const payload = collectReportFormPayload();
+        const data = await request("/api/admin/reports/draft-descriptions", {
+            method: "POST",
+            body: JSON.stringify(payload),
+        });
+        const desc = data.descriptions || {};
+        Object.entries(desc).forEach(([k, val]) => {
+            if (form.elements[k]) {
+                form.elements[k].value = val || "";
+            }
+        });
+        showMessage(msg, "已根据上方坐落与明细表生成第三部分“四、估价对象”标准初稿，可直接在此微调。");
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    }
+});
+
+document.querySelectorAll("[data-att-input]").forEach((input) => {
+    input.addEventListener("change", async (event) => {
+        const group = event.target.dataset.attInput;
+        const files = event.target.files;
+        if (group && files && files.length) {
+            await uploadReportAttachmentFiles(group, files);
+        }
+        event.target.value = "";
+    });
+});
+
+document.querySelector("#reportsPanel")?.addEventListener("click", (event) => {
+    const moveDir = event.target.dataset.attMove;
+    const rmFlag = event.target.dataset.attRm;
+    const group = event.target.dataset.attGrp;
+    const idx = Number(event.target.dataset.attIdx);
+    if (!group || !Number.isInteger(idx)) return;
+    const arr = state.reportAttachments[group];
+    if (!Array.isArray(arr)) return;
+    if (rmFlag) {
+        arr.splice(idx, 1);
+        renderReportAttachmentGroup(group);
+        return;
+    }
+    if (moveDir) {
+        const nextIdx = idx + Number(moveDir);
+        if (nextIdx >= 0 && nextIdx < arr.length) {
+            const [item] = arr.splice(idx, 1);
+            arr.splice(nextIdx, 0, item);
+            renderReportAttachmentGroup(group);
+        }
+    }
+});
+
+document.querySelector("#reportBuilderForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    await saveReportAndMaybeExport(false);
+});
+
+document.querySelector("#saveAndExportReportBtn")?.addEventListener("click", async () => {
+    const form = document.querySelector("#reportBuilderForm");
+    if (form && !form.reportValidity()) {
+        return;
+    }
+    await saveReportAndMaybeExport(true);
+});
+
+document.querySelector("#reportHistoryRows")?.addEventListener("click", async (event) => {
+    const editId = event.target.dataset.editReport;
+    const copyId = event.target.dataset.copyReport;
+    const delId = event.target.dataset.deleteReport;
+    const msg = document.querySelector("#reportListMessage");
+    try {
+        if (editId) {
+            const data = await request(`/api/admin/reports/${editId}`);
+            fillReportBuilderForm(data.report, false);
+            return;
+        }
+        if (copyId) {
+            const data = await request(`/api/admin/reports/${copyId}`);
+            fillReportBuilderForm(data.report, true);
+            return;
+        }
+        if (delId && confirm("确定删除这条评估报告记录吗？")) {
+            await request(`/api/admin/reports/${delId}`, { method: "DELETE" });
+            showMessage(msg, "评估报告记录已删除。");
+            await loadReportList();
+        }
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    }
+});
+
+document.querySelector("#reportOrgPresetForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const msg = document.querySelector("#reportOrgPresetMsg");
+    showMessage(msg, "正在保存机构信息与证照...");
+    try {
+        const fd = new FormData();
+        ["org_name", "org_phone", "org_address", "org_credit_code", "org_legal_rep", "org_grade", "org_cert_no", "org_valid_from", "org_valid_to"].forEach((k) => {
+            fd.append(k, form.elements[k].value.trim());
+        });
+        const licFile = form.elements.org_license_file.files[0];
+        if (licFile) {
+            fd.append("org_license_file", await normalizeImageFile(licFile, 1800), licFile.name);
+        }
+        const qualFile = form.elements.org_qual_file.files[0];
+        if (qualFile) {
+            fd.append("org_qual_file", await normalizeImageFile(qualFile, 1800), qualFile.name);
+        }
+        const resp = await fetch("/api/admin/report-presets", {
+            method: "POST",
+            body: fd,
+            credentials: "same-origin",
+        });
+        const data = await resp.json();
+        if (!resp.ok || data.ok === false) {
+            throw new Error(data.message || "保存机构信息失败");
+        }
+        form.elements.org_license_file.value = "";
+        form.elements.org_qual_file.value = "";
+        await loadReportPresets();
+        showMessage(msg, "机构信息及双证预置已更新。");
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    }
+});
+
+function resetReportAppraiserForm() {
+    const form = document.querySelector("#reportAppraiserForm");
+    if (!form) return;
+    form.reset();
+    form.elements.id.value = "";
+    form.elements.sort_order.value = "50";
+    const titleEl = document.querySelector("#reportAppraiserFormTitle");
+    if (titleEl) titleEl.textContent = "新增注册估价师";
+}
+
+document.querySelector("#resetAppraiserFormBtn")?.addEventListener("click", resetReportAppraiserForm);
+
+document.querySelector("#reportAppraiserForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const msg = document.querySelector("#reportAppraiserMsg");
+    const apId = form.elements.id.value.trim();
+    showMessage(msg, "正在保存估价师证照信息...");
+    try {
+        const fd = new FormData();
+        fd.append("name", form.elements.name.value.trim());
+        fd.append("reg_no", form.elements.reg_no.value.trim());
+        fd.append("sort_order", form.elements.sort_order.value || "50");
+        fd.append("status", "active");
+        const certFile = form.elements.cert_file.files[0];
+        if (certFile) {
+            fd.append("cert_file", await normalizeImageFile(certFile, 1800), certFile.name);
+        }
+        const url = apId ? `/api/admin/report-appraisers/${apId}` : "/api/admin/report-appraisers";
+        const resp = await fetch(url, {
+            method: "POST",
+            body: fd,
+            credentials: "same-origin",
+        });
+        const data = await resp.json();
+        if (!resp.ok || data.ok === false) {
+            throw new Error(data.message || "保存估价师失败");
+        }
+        resetReportAppraiserForm();
+        await loadReportPresets();
+        showMessage(msg, "注册估价师证照库已更新。");
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    }
+});
+
+document.querySelector("#reportAppraiserRows")?.addEventListener("click", async (event) => {
+    const editId = event.target.dataset.editAppraiser;
+    const delId = event.target.dataset.deleteAppraiser;
+    const msg = document.querySelector("#reportAppraiserMsg");
+    if (editId) {
+        const ap = (state.reportPresets.appraisers || []).find((x) => String(x.id) === String(editId));
+        const form = document.querySelector("#reportAppraiserForm");
+        if (ap && form) {
+            form.elements.id.value = String(ap.id);
+            form.elements.name.value = ap.name || "";
+            form.elements.reg_no.value = ap.reg_no || "";
+            form.elements.sort_order.value = String(ap.sort_order ?? 50);
+            form.elements.cert_file.value = "";
+            const titleEl = document.querySelector("#reportAppraiserFormTitle");
+            if (titleEl) titleEl.textContent = `正在编辑估价师：${ap.name}（不更换证书可留空文件框）`;
+            form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+        return;
+    }
+    if (delId && confirm("确定从预置证照库中删除这位估价师吗？")) {
+        try {
+            await request(`/api/admin/report-appraisers/${delId}`, { method: "DELETE" });
+            await loadReportPresets();
+            showMessage(msg, "已删除该估价师记录。");
+        } catch (error) {
+            showMessage(msg, error.message, true);
+        }
     }
 });
 

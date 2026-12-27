@@ -441,6 +441,198 @@
             display: none !important;
         }
 
+        /* Appraisal Report Generator Styles */
+        .report-subhead {
+            margin: 24px 0 12px;
+            padding-bottom: 8px;
+            border-bottom: 2px solid #edf2fb;
+            color: var(--navy);
+            font-size: 16px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .report-subhead:first-of-type {
+            margin-top: 12px;
+        }
+
+        .report-preview-bar {
+            grid-column: 1 / -1;
+            padding: 10px 14px;
+            background: #f4f8ff;
+            border: 1px solid #d5e2f7;
+            color: var(--navy);
+            font-size: 13px;
+            line-height: 1.7;
+        }
+
+        .appraiser-check-list {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .appraiser-chip {
+            display: inline-flex !important;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 12px;
+            background: #fafcff;
+            border: 1px solid var(--line);
+            cursor: pointer;
+            font-weight: 600 !important;
+        }
+
+        .appraiser-chip input[type="checkbox"] {
+            width: auto !important;
+            margin: 0;
+        }
+
+        .report-items-wrap {
+            overflow-x: auto;
+            border: 1px solid var(--line);
+            background: #fff;
+        }
+
+        .report-items-table {
+            width: 100%;
+            min-width: 1080px;
+            border-collapse: collapse;
+        }
+
+        .report-items-table th,
+        .report-items-table td {
+            padding: 8px 7px;
+            border-bottom: 1px solid var(--line);
+            vertical-align: top;
+            font-size: 13px;
+            text-align: left;
+        }
+
+        .report-items-table th {
+            background: #f7f9fd;
+            color: var(--navy);
+            white-space: nowrap;
+        }
+
+        .report-items-table input {
+            width: 100%;
+            padding: 7px 8px;
+            border: 1px solid var(--line);
+            font: inherit;
+            font-size: 13px;
+        }
+
+        .report-items-table tfoot td {
+            background: #fafcff;
+            font-weight: 700;
+            color: var(--navy);
+            padding: 10px 8px;
+        }
+
+        .mini-link-btn {
+            display: inline-block;
+            margin-top: 4px;
+            padding: 2px 6px;
+            font-size: 11px;
+            color: var(--navy);
+            background: #edf2fb;
+            border: 0;
+            cursor: pointer;
+        }
+
+        .report-upload-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 16px;
+        }
+
+        .report-upload-box {
+            padding: 14px;
+            border: 1px solid var(--line);
+            background: #fafcff;
+            display: grid;
+            gap: 10px;
+            align-content: start;
+        }
+
+        .report-upload-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .report-thumb-list {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+            gap: 10px;
+        }
+
+        .report-thumb-item {
+            border: 1px solid var(--line);
+            background: #fff;
+            padding: 6px;
+            display: grid;
+            gap: 5px;
+            font-size: 11px;
+        }
+
+        .report-thumb-item img {
+            width: 100%;
+            height: 82px;
+            object-fit: cover;
+            border: 1px solid #eef2f8;
+            background: #f5f7fb;
+        }
+
+        .report-thumb-name {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            color: var(--muted);
+        }
+
+        .report-thumb-actions {
+            display: flex;
+            justify-content: space-between;
+            gap: 4px;
+        }
+
+        .report-thumb-actions button {
+            flex: 1;
+            padding: 2px 4px;
+            font-size: 11px;
+            border: 1px solid var(--line);
+            background: #f7f9fd;
+            cursor: pointer;
+            color: var(--navy);
+        }
+
+        .report-thumb-actions button.rm {
+            color: #9f2f2f;
+            background: #fdecec;
+            border-color: #f7d4d4;
+        }
+
+        .preset-cert-preview {
+            max-width: 180px;
+            max-height: 110px;
+            object-fit: contain;
+            border: 1px solid var(--line);
+            background: #fff;
+            padding: 3px;
+        }
+
+        @media (max-width: 900px) {
+            .report-upload-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
         @media (max-width: 900px) {
             .admin-shell {
                 grid-template-columns: 1fr;
@@ -484,6 +676,7 @@
             <p id="userInfo">已登录</p>
             <div class="admin-nav">
                 <button class="active" type="button" data-view="dashboard">工作台</button>
+                <button type="button" data-view="reports">评估报告生成</button>
                 <button type="button" data-view="articles">内容管理</button>
                 <button type="button" data-view="inquiries">客户需求</button>
                 <button type="button" data-view="materials">响应文件管理</button>
@@ -921,6 +1114,298 @@
                 </div>
             </section>
 
+            <section id="reportsPanel" class="hidden">
+                <div class="admin-card">
+                    <div class="admin-topbar" style="margin-bottom: 14px; flex-wrap: wrap;">
+                        <div>
+                            <h3 style="margin: 0;">历史评估报告记录</h3>
+                            <p class="field-note" style="margin-top: 4px;">支持一键复制旧报告改房号/面积/照片快速出新报告，或直接重新导出 Word (.docx)。</p>
+                        </div>
+                        <div class="admin-actions">
+                            <button id="newReportBtn" class="admin-btn" type="button">+ 新建空白报告</button>
+                            <button id="fillSampleReportBtn" class="admin-btn light" type="button">填入样本示例数据</button>
+                            <button id="toggleReportPresetsBtn" class="admin-btn light" type="button">管理机构与估价师证照库</button>
+                        </div>
+                    </div>
+                    <div class="filter-row" style="margin-bottom: 12px;">
+                        <input id="reportHistorySearch" type="search" style="min-width:240px;padding:9px 12px;border:1px solid var(--line);" placeholder="搜索报告编号 / 项目名称 / 委托人...">
+                        <button id="refreshReportsBtn" class="admin-btn light" type="button">刷新列表</button>
+                    </div>
+                    <table class="article-table">
+                        <thead>
+                            <tr><th>报告编号</th><th>估价项目 / 委托人</th><th>标的数 / 总面积 / 总年租金</th><th>更新时间</th><th>操作</th></tr>
+                        </thead>
+                        <tbody id="reportHistoryRows">
+                            <tr><td colspan="5">正在加载报告列表...</td></tr>
+                        </tbody>
+                    </table>
+                    <p id="reportListMessage" class="admin-message"></p>
+                </div>
+
+                <div id="reportPresetsCard" class="admin-card admin-section-gap hidden">
+                    <div class="admin-topbar" style="margin-bottom: 12px;">
+                        <div>
+                            <h3 style="margin: 0;">估价机构信息与注册估价师证照预置库</h3>
+                            <p class="field-note" style="margin-top: 4px;">已预置山东众信营业执照、贰级备案证书及李俊岭、刘新颖资格证书。后续年检换证或新增估价师可随时在此更新。</p>
+                        </div>
+                        <button id="closeReportPresetsBtn" class="admin-btn light sm" type="button">收起证照库</button>
+                    </div>
+
+                    <h4 class="report-subhead"><span>1. 房地产估价机构信息及证照扫描件</span></h4>
+                    <form id="reportOrgPresetForm" class="admin-form">
+                        <label>机构名称<input name="org_name" type="text" required></label>
+                        <label>页眉联系电话<input name="org_phone" type="text" required></label>
+                        <label class="full">单位地址<input name="org_address" type="text" required></label>
+                        <label>统一社会信用代码<input name="org_credit_code" type="text" required></label>
+                        <label>法定代表人<input name="org_legal_rep" type="text" required></label>
+                        <label>资质级别<input name="org_grade" type="text" required></label>
+                        <label>资格证书编号<input name="org_cert_no" type="text" required></label>
+                        <label>资格证书获得时间<input name="org_valid_from" type="text" placeholder="例如：2025年08月20日"></label>
+                        <label>估价资格有效期至<input name="org_valid_to" type="text" placeholder="例如：2028年08月19日"></label>
+                        <label>机构营业执照扫描件（不更换可留空）
+                            <input name="org_license_file" type="file" accept="image/*">
+                            <img id="orgLicensePreview" class="preset-cert-preview hidden" alt="机构营业执照预览">
+                        </label>
+                        <label>机构资质备案证书扫描件（不更换可留空）
+                            <input name="org_qual_file" type="file" accept="image/*">
+                            <img id="orgQualPreview" class="preset-cert-preview hidden" alt="机构资质证书预览">
+                        </label>
+                        <div class="admin-actions full">
+                            <button class="admin-btn" type="submit">保存机构信息与双证</button>
+                        </div>
+                    </form>
+                    <p id="reportOrgPresetMsg" class="admin-message"></p>
+
+                    <h4 class="report-subhead"><span>2. 注册房地产估价师资格证照库</span></h4>
+                    <table class="article-table" style="margin-bottom: 16px;">
+                        <thead>
+                            <tr><th>姓名</th><th>注册号</th><th>资格证书扫描件</th><th>状态 / 排序</th><th>操作</th></tr>
+                        </thead>
+                        <tbody id="reportAppraiserRows"></tbody>
+                    </table>
+
+                    <form id="reportAppraiserForm" class="admin-form" style="background:#fafcff;padding:16px;border:1px solid var(--line);">
+                        <input name="id" type="hidden">
+                        <div class="full"><strong id="reportAppraiserFormTitle" style="color:var(--navy);">新增注册估价师</strong></div>
+                        <label>估价师姓名<input name="name" type="text" required placeholder="例如：李俊岭"></label>
+                        <label>注册号<input name="reg_no" type="text" required placeholder="例如：3720040043"></label>
+                        <label>排序值（越大越靠前）<input name="sort_order" type="number" value="50"></label>
+                        <label>资格证书扫描件（编辑时不更换可留空）<input name="cert_file" type="file" accept="image/*"></label>
+                        <div class="admin-actions full">
+                            <button class="admin-btn" type="submit">保存估价师信息</button>
+                            <button id="resetAppraiserFormBtn" class="admin-btn light" type="button">取消编辑 / 清空</button>
+                        </div>
+                    </form>
+                    <p id="reportAppraiserMsg" class="admin-message"></p>
+                </div>
+
+                <div id="reportBuilderCard" class="admin-card admin-section-gap">
+                    <div class="admin-topbar" style="margin-bottom: 8px; flex-wrap: wrap;">
+                        <div>
+                            <h3 id="reportFormModeTitle" style="margin: 0;">新建评估报告</h3>
+                            <p class="field-note" style="margin-top: 4px;">填好下方信息后点击底部“保存并导出 Word 报告 (.docx)”，即可生成原版排版的 Word 文档供最终人工复核与打印盖章。</p>
+                        </div>
+                        <span id="reportLiveNoBadge" class="status-pill active" style="font-size:14px;font-weight:700;padding:6px 12px;">鲁众信房估字[2026]第（001）号</span>
+                    </div>
+
+                    <form id="reportBuilderForm" class="admin-form">
+                        <input name="id" type="hidden">
+
+                        <h4 class="report-subhead full"><span>一、基础编号、委托主体与时间节点</span></h4>
+                        <label>报告母版类型
+                            <select name="template_type">
+                                <option value="rent_comparison">房地产市场租金评估报告（比较法）</option>
+                            </select>
+                        </label>
+                        <div style="display:grid;grid-template-columns:1fr 1fr 1.6fr;gap:10px;">
+                            <label>年份<input id="reportYearInput" name="report_year" type="text" value="2026" required></label>
+                            <label>流水号<input id="reportSeqInput" name="report_seq" type="text" value="001" required></label>
+                            <label>完整报告编号（自动生成，可微调）<input id="reportNoInput" name="report_no" type="text" required></label>
+                        </div>
+
+                        <label>估价委托人<input name="client_name" type="text" required placeholder="例如：枣庄港航贸易集团有限公司"></label>
+                        <label>估价目的
+                            <input name="purpose" type="text" list="reportPurposeSuggestions" value="为委托方确定房地产出租租金价格提供参考依据。">
+                            <datalist id="reportPurposeSuggestions">
+                                <option value="为委托方确定房地产出租租金价格提供参考依据。"></option>
+                                <option value="为委托方拟出租房地产提供市场租金参考依据。"></option>
+                                <option value="为委托方资产经营管理确定房地产市场租金提供参考依据。"></option>
+                            </datalist>
+                        </label>
+
+                        <label class="full">估价对象坐落概括（自动带入致委托人函及正文首段）
+                            <input id="reportLocationInput" name="location_brief" type="text" required placeholder="例如：枣庄市薛城区光明大道3666号国运花苑7号楼301室、8号楼301室及8号楼101室三处商业房地产">
+                        </label>
+
+                        <label class="full">
+                            <span style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                                <span>估价项目全称（封面标题）</span>
+                                <button id="autoFillProjectNameBtn" class="admin-btn light sm" type="button">按坐落自动拼写项目名称</button>
+                            </span>
+                            <input id="reportProjectNameInput" name="project_name" type="text" required placeholder="例如：枣庄市薛城区光明大道3666号国运花苑...市场租金价格评估">
+                        </label>
+
+                        <label>实地查勘日期（价值时点）<input id="reportSurveyDateInput" name="survey_date" type="date" required></label>
+                        <label>报告出具日期<input id="reportIssueDateInput" name="issue_date" type="date" required></label>
+
+                        <div id="reportDatePreviewBar" class="report-preview-bar">
+                            价值时点：— ｜ 封面及落款日期：— ｜ 估价作业期：—
+                        </div>
+
+                        <div class="full">
+                            <strong style="display:block;margin-bottom:8px;color:var(--navy);font-size:14px;">参与注册房地产估价师（建议勾选 2 人，自动同步封面、签章表及附件资格证书）</strong>
+                            <div id="reportAppraiserCheckList" class="appraiser-check-list"></div>
+                        </div>
+
+                        <h4 class="report-subhead full">
+                            <span>二、估价对象明细及租金测算表（自动同步报告内 3 张表格与汇总金额）</span>
+                            <span class="inline-actions">
+                                <select id="reportRoundingMode" name="rounding_mode" style="width:auto;padding:6px 10px;font-size:13px;">
+                                    <option value="round">年租金：四舍五入取整</option>
+                                    <option value="ceil">年租金：向上取整</option>
+                                </select>
+                                <button id="recalcAllReportItemsBtn" class="admin-btn light sm" type="button">重算全部行年租金</button>
+                                <button id="addReportItemRowBtn" class="admin-btn sm" type="button">+ 添加一处房产</button>
+                            </span>
+                        </h4>
+
+                        <div class="full report-items-wrap">
+                            <table class="report-items-table">
+                                <thead>
+                                    <tr>
+                                        <th style="width:38px;">序号</th>
+                                        <th style="min-width:155px;">项目简称 / 房号</th>
+                                        <th style="min-width:185px;">不动产权证号</th>
+                                        <th style="width:68px;">结构</th>
+                                        <th style="width:68px;">用途</th>
+                                        <th style="width:86px;">所在层/总层</th>
+                                        <th style="width:105px;">建筑面积(㎡)</th>
+                                        <th style="width:110px;">单价(元/天·㎡)</th>
+                                        <th style="width:115px;">年租金(元/年)</th>
+                                        <th style="min-width:170px;">室内与通达简况(用于正文)</th>
+                                        <th style="width:85px;">表内备注</th>
+                                        <th style="width:54px;">操作</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="reportItemsBody"></tbody>
+                                <tfoot>
+                                    <tr>
+                                        <td colspan="6" style="text-align:right;">合计：</td>
+                                        <td id="reportTotalAreaCell">0.00 ㎡</td>
+                                        <td>—</td>
+                                        <td id="reportTotalRentCell">0 元/年</td>
+                                        <td colspan="3"><span class="field-note">公式：建筑面积 × 日单价 × 365（支持直接手改年租金）</span></td>
+                                    </tr>
+                                </tfoot>
+                            </table>
+                        </div>
+
+                        <h4 class="report-subhead full">
+                            <span>三、第三部分“四、估价对象”现场查勘描述</span>
+                            <button id="generateReportDescBtn" class="admin-btn sm" type="button">根据上方信息一键生成描述初稿</button>
+                        </h4>
+
+                        <div class="full" style="display:grid;grid-template-columns:repeat(4, 1fr);gap:12px;">
+                            <label>建筑物建成年代（年）<input name="build_year" type="text" placeholder="例如：2013"></label>
+                            <label>物业位置属性
+                                <select name="property_attr">
+                                    <option value="小区配套商业">住宅小区配套商业</option>
+                                    <option value="独立临街商业">独立临街商业用房</option>
+                                    <option value="办公用房">商务办公用房</option>
+                                </select>
+                            </label>
+                            <label>土地取得方式
+                                <select name="land_mode">
+                                    <option value="出让">出让</option>
+                                    <option value="划拨">划拨</option>
+                                </select>
+                            </label>
+                            <label>土地用途
+                                <select name="land_usage">
+                                    <option value="商服用地">商服用地</option>
+                                    <option value="住宅用地">住宅用地</option>
+                                    <option value="工业用地">工业用地</option>
+                                    <option value="办公用地">办公用地</option>
+                                </select>
+                            </label>
+                        </div>
+
+                        <label class="full">（一）区位状况（每行生成 Word 中的一个自然段）
+                            <textarea name="desc_location" rows="5" placeholder="点击右上方“一键生成描述初稿”可自动填充，支持自由修改"></textarea>
+                        </label>
+                        <label class="full">（二）实物状况 — 1. 建筑物基本状况
+                            <textarea name="desc_physical_basic" rows="5"></textarea>
+                        </label>
+                        <label>（二）实物状况 — 2. 建筑物完损与维护状况
+                            <textarea name="desc_physical_maint" rows="4"></textarea>
+                        </label>
+                        <label>（二）实物状况 — 3. 配套设施状况
+                            <textarea name="desc_physical_facility" rows="4"></textarea>
+                        </label>
+                        <label>（三）权益状况
+                            <textarea name="desc_rights" rows="3"></textarea>
+                        </label>
+                        <label>（四）估价对象综合分析
+                            <textarea name="desc_summary" rows="3"></textarea>
+                        </label>
+
+                        <h4 class="report-subhead full"><span>四、项目专属照片与权属扫描件上传（自动压缩排版 + 未传项自动从目录省略）</span></h4>
+                        <div class="report-preview-bar">
+                            机构营业执照、机构资质证书及所勾选估价师的资格证书将从预置库自动附入报告末尾，无需在此重复上传；下方支持一次多选图片，系统将逐张压缩上传避免超大文件体积。
+                        </div>
+
+                        <div class="full report-upload-grid">
+                            <div class="report-upload-box" data-att-group="site_photos">
+                                <div class="report-upload-head">
+                                    <strong>1. 实地查勘照片（自动 2×2 网格排版）</strong>
+                                    <span class="status-pill" data-att-count="site_photos">0 张</span>
+                                </div>
+                                <input type="file" accept="image/*" multiple data-att-input="site_photos">
+                                <span class="field-note" data-att-status="site_photos">建议上传 4 的倍数张（如 4、8、12 张），可调整先后顺序。</span>
+                                <div class="report-thumb-list" data-att-list="site_photos"></div>
+                            </div>
+
+                            <div class="report-upload-box" data-att-group="client_license">
+                                <div class="report-upload-head">
+                                    <strong>2. 委托方营业执照副本复印件</strong>
+                                    <span class="status-pill" data-att-count="client_license">0 张</span>
+                                </div>
+                                <input type="file" accept="image/*" multiple data-att-input="client_license">
+                                <span class="field-note" data-att-status="client_license">上传委托单位营业执照或身份证明图片。</span>
+                                <div class="report-thumb-list" data-att-list="client_license"></div>
+                            </div>
+
+                            <div class="report-upload-box" data-att-group="property_certs">
+                                <div class="report-upload-head">
+                                    <strong>3. 不动产权证书复印件</strong>
+                                    <span class="status-pill" data-att-count="property_certs">0 张</span>
+                                </div>
+                                <input type="file" accept="image/*" multiple data-att-input="property_certs">
+                                <span class="field-note" data-att-status="property_certs">支持多页产权证扫描件，按顺序插入附件。</span>
+                                <div class="report-thumb-list" data-att-list="property_certs"></div>
+                            </div>
+
+                            <div class="report-upload-box" data-att-group="purchase_contracts">
+                                <div class="report-upload-head">
+                                    <strong>4. 商品房买卖合同主要页（可选）</strong>
+                                    <span class="status-pill" data-att-count="purchase_contracts">0 张</span>
+                                </div>
+                                <input type="file" accept="image/*" multiple data-att-input="purchase_contracts">
+                                <span class="field-note" data-att-status="purchase_contracts">选填；若不上传，报告目录、估价依据及附件将自动省略本项并重排编号。</span>
+                                <div class="report-thumb-list" data-att-list="purchase_contracts"></div>
+                            </div>
+                        </div>
+
+                        <div class="admin-actions full" style="margin-top: 12px; padding-top: 16px; border-top: 2px solid #edf2fb;">
+                            <button id="saveAndExportReportBtn" class="admin-btn success" type="button" style="padding: 12px 20px; font-size: 15px;">保存并导出 Word 报告 (.docx)</button>
+                            <button class="admin-btn" type="submit" style="padding: 12px 18px;">仅保存报告记录</button>
+                            <button id="resetReportFormBtn" class="admin-btn light" type="button">清空重置</button>
+                        </div>
+                    </form>
+                    <p id="reportFormMessage" class="admin-message"></p>
+                </div>
+            </section>
+
             <section id="settingsPanel" class="admin-card hidden">
                 <h3>账号安全</h3>
                 <p class="field-note">修改当前管理员账号的登录密码。更新成功后，其他设备上的后台登录将自动退出。</p>
@@ -938,6 +1423,6 @@
         </main>
     </section>
 
-    <script src="admin.js?v=20261225-pay"></script>
+    <script src="admin.js?v=20261227-reports"></script>
 </body>
 </html>
