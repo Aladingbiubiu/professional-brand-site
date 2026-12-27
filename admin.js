@@ -2348,16 +2348,16 @@ function calcRowAnnualRent(areaVal, priceVal, roundingMode) {
 }
 
 function updateReportItemTotals() {
-    const tbody = document.querySelector("#reportItemsBody");
-    if (!tbody) return;
-    const rows = Array.from(tbody.querySelectorAll("tr"));
+    const container = document.querySelector("#reportItemsBody");
+    if (!container) return;
+    const cards = Array.from(container.querySelectorAll(".report-item-card"));
     let totalArea = 0;
     let totalRent = 0;
-    rows.forEach((tr, idx) => {
-        const seqCell = tr.querySelector(".item-seq-cell");
-        if (seqCell) seqCell.textContent = String(idx + 1);
-        const area = parseFloat(tr.querySelector('[data-item-field="area"]')?.value || "0");
-        const rent = parseFloat(tr.querySelector('[data-item-field="annual_rent"]')?.value || "0");
+    cards.forEach((card, idx) => {
+        const seqCell = card.querySelector(".item-seq-cell");
+        if (seqCell) seqCell.textContent = `估价对象 #${idx + 1}`;
+        const area = parseFloat(card.querySelector('[data-item-field="area"]')?.value || "0");
+        const rent = parseFloat(card.querySelector('[data-item-field="annual_rent"]')?.value || "0");
         if (Number.isFinite(area)) totalArea += area;
         if (Number.isFinite(rent)) totalRent += rent;
     });
@@ -2374,7 +2374,7 @@ function autoResizeItemTextarea(el) {
     if (!el) return;
     el.style.height = "auto";
     if (el.scrollHeight > 0) {
-        el.style.height = `${Math.max(56, el.scrollHeight + 2)}px`;
+        el.style.height = `${Math.max(54, el.scrollHeight + 2)}px`;
     }
 }
 
@@ -2383,58 +2383,93 @@ function refreshAllReportItemTextareaHeights() {
 }
 
 function addReportItemRow(item = {}) {
-    const tbody = document.querySelector("#reportItemsBody");
-    if (!tbody) return;
-    const tr = document.createElement("tr");
-    tr.dataset.manualRent = item.manual_rent ? "1" : "0";
-    tr.innerHTML = `
-        <td class="item-seq-cell" style="padding-top:15px;font-weight:700;color:var(--navy);text-align:center;">1</td>
-        <td><textarea rows="2" class="auto-grow-cell" data-item-field="name" placeholder="如：国运花苑7号楼301室">${escapeHtml(item.name || "")}</textarea></td>
-        <td>
-            <div class="cert-cell-wrap">
-                <textarea rows="2" class="auto-grow-cell" data-item-field="cert_no" placeholder="鲁（2024）...号">${escapeHtml(item.cert_no || "")}</textarea>
-                <button type="button" class="mini-link-btn" data-fill-nocert="1">填“暂未办证”</button>
+    const container = document.querySelector("#reportItemsBody");
+    if (!container) return;
+    const card = document.createElement("div");
+    card.className = "report-item-card";
+    card.dataset.manualRent = item.manual_rent ? "1" : "0";
+    card.innerHTML = `
+        <div class="report-item-card-head">
+            <span class="report-item-badge"><span class="item-seq-cell">估价对象 #1</span></span>
+            <button type="button" class="admin-btn danger sm" data-remove-report-item="1" style="padding:4px 10px;font-size:12px;">删除此项</button>
+        </div>
+        <div class="report-item-row-top">
+            <div class="report-item-field">
+                <span class="report-item-field-label">项目简称 / 房号</span>
+                <input type="text" data-item-field="name" value="${escapeHtml(item.name || "")}" placeholder="如：国运花苑7号楼301室">
             </div>
-        </td>
-        <td><input type="text" data-item-field="structure" value="${escapeHtml(item.structure || "钢混")}"></td>
-        <td><input type="text" data-item-field="usage" value="${escapeHtml(item.usage || "商业")}"></td>
-        <td><input type="text" data-item-field="floors" value="${escapeHtml(item.floors || "")}" placeholder="3/29"></td>
-        <td><input type="number" step="0.01" min="0" data-item-field="area" value="${item.area !== undefined && item.area !== "" ? escapeHtml(String(item.area)) : ""}" placeholder="0.00"></td>
-        <td><input type="number" step="0.0001" min="0" data-item-field="unit_price" value="${item.unit_price !== undefined && item.unit_price !== "" ? escapeHtml(String(item.unit_price)) : ""}" placeholder="0.25"></td>
-        <td><input type="number" step="1" min="0" data-item-field="annual_rent" value="${item.annual_rent !== undefined && item.annual_rent !== "" ? escapeHtml(String(item.annual_rent)) : ""}" placeholder="自动计算"></td>
-        <td><textarea rows="2" class="auto-grow-cell" data-item-field="interior_note" placeholder="如：室内毛坯、水泥地面、无专用电梯、靠内部楼梯通达等（点击下方生成描述时自动带入）">${escapeHtml(item.interior_note || "")}</textarea></td>
-        <td><input type="text" data-item-field="remark" value="${escapeHtml(item.remark || "")}"></td>
-        <td style="text-align:center;"><button type="button" class="admin-btn danger sm" data-remove-report-item="1">删</button></td>
+            <div class="report-item-field">
+                <span class="report-item-field-label">
+                    <span>不动产权证号</span>
+                    <button type="button" class="mini-link-btn" data-fill-nocert="1">填“暂未办证”</button>
+                </span>
+                <input type="text" data-item-field="cert_no" value="${escapeHtml(item.cert_no || "")}" placeholder="如：鲁（2024）枣庄市不动产权第...号">
+            </div>
+            <div class="report-item-field">
+                <span class="report-item-field-label">结构</span>
+                <input type="text" data-item-field="structure" value="${escapeHtml(item.structure || "钢混")}">
+            </div>
+            <div class="report-item-field">
+                <span class="report-item-field-label">规划用途</span>
+                <input type="text" data-item-field="usage" value="${escapeHtml(item.usage || "商业")}">
+            </div>
+            <div class="report-item-field">
+                <span class="report-item-field-label">所在层 / 总层数</span>
+                <input type="text" data-item-field="floors" value="${escapeHtml(item.floors || "")}" placeholder="如：3/29 或 1-2/29">
+            </div>
+        </div>
+        <div class="report-item-row-mid">
+            <div class="report-item-field">
+                <span class="report-item-field-label">建筑面积 (㎡)</span>
+                <input type="number" step="0.01" min="0" data-item-field="area" value="${item.area !== undefined && item.area !== "" ? escapeHtml(String(item.area)) : ""}" placeholder="0.00">
+            </div>
+            <div class="report-item-field">
+                <span class="report-item-field-label">评估单价 (元/天·㎡)</span>
+                <input type="number" step="0.0001" min="0" data-item-field="unit_price" value="${item.unit_price !== undefined && item.unit_price !== "" ? escapeHtml(String(item.unit_price)) : ""}" placeholder="0.25">
+            </div>
+            <div class="report-item-field">
+                <span class="report-item-field-label">评估年租金 (元/年)</span>
+                <input type="number" step="1" min="0" class="rent-highlight" data-item-field="annual_rent" value="${item.annual_rent !== undefined && item.annual_rent !== "" ? escapeHtml(String(item.annual_rent)) : ""}" placeholder="自动计算，可手改">
+            </div>
+            <div class="report-item-field">
+                <span class="report-item-field-label">表内备注（选填）</span>
+                <input type="text" data-item-field="remark" value="${escapeHtml(item.remark || "")}" placeholder="显示在结果表备注列，可留空">
+            </div>
+        </div>
+        <div class="report-item-field">
+            <span class="report-item-field-label">基本状况</span>
+            <textarea rows="2" class="auto-grow-cell" data-item-field="interior_note" placeholder="录入室内装修、地面吊顶、电梯/楼梯通达及临街状况等（一键生成查勘描述初稿时自动带入）">${escapeHtml(item.interior_note || "")}</textarea>
+        </div>
     `;
-    tbody.appendChild(tr);
+    container.appendChild(card);
 
     if ((item.annual_rent === undefined || item.annual_rent === "") && item.area && item.unit_price) {
         const mode = document.querySelector("#reportRoundingMode")?.value || "round";
-        tr.querySelector('[data-item-field="annual_rent"]').value = String(
+        card.querySelector('[data-item-field="annual_rent"]').value = String(
             calcRowAnnualRent(item.area, item.unit_price, mode)
         );
     }
     updateReportItemTotals();
     requestAnimationFrame(() => {
-        tr.querySelectorAll("textarea.auto-grow-cell").forEach(autoResizeItemTextarea);
+        card.querySelectorAll("textarea.auto-grow-cell").forEach(autoResizeItemTextarea);
     });
 }
 
 function collectReportItemsFromTable() {
-    const tbody = document.querySelector("#reportItemsBody");
-    if (!tbody) return [];
-    return Array.from(tbody.querySelectorAll("tr")).map((tr) => ({
-        name: tr.querySelector('[data-item-field="name"]').value.trim(),
-        cert_no: tr.querySelector('[data-item-field="cert_no"]').value.trim(),
-        structure: tr.querySelector('[data-item-field="structure"]').value.trim() || "钢混",
-        usage: tr.querySelector('[data-item-field="usage"]').value.trim() || "商业",
-        floors: tr.querySelector('[data-item-field="floors"]').value.trim(),
-        area: tr.querySelector('[data-item-field="area"]').value.trim() || "0",
-        unit_price: tr.querySelector('[data-item-field="unit_price"]').value.trim() || "0",
-        annual_rent: tr.querySelector('[data-item-field="annual_rent"]').value.trim(),
-        manual_rent: tr.dataset.manualRent === "1",
-        interior_note: tr.querySelector('[data-item-field="interior_note"]').value.trim(),
-        remark: tr.querySelector('[data-item-field="remark"]').value.trim(),
+    const container = document.querySelector("#reportItemsBody");
+    if (!container) return [];
+    return Array.from(container.querySelectorAll(".report-item-card")).map((card) => ({
+        name: card.querySelector('[data-item-field="name"]').value.trim(),
+        cert_no: card.querySelector('[data-item-field="cert_no"]').value.trim(),
+        structure: card.querySelector('[data-item-field="structure"]').value.trim() || "钢混",
+        usage: card.querySelector('[data-item-field="usage"]').value.trim() || "商业",
+        floors: card.querySelector('[data-item-field="floors"]').value.trim(),
+        area: card.querySelector('[data-item-field="area"]').value.trim() || "0",
+        unit_price: card.querySelector('[data-item-field="unit_price"]').value.trim() || "0",
+        annual_rent: card.querySelector('[data-item-field="annual_rent"]').value.trim(),
+        manual_rent: card.dataset.manualRent === "1",
+        interior_note: card.querySelector('[data-item-field="interior_note"]').value.trim(),
+        remark: card.querySelector('[data-item-field="remark"]').value.trim(),
     }));
 }
 
@@ -2960,12 +2995,12 @@ document.querySelector("#addReportItemRowBtn")?.addEventListener("click", () => 
 
 document.querySelector("#recalcAllReportItemsBtn")?.addEventListener("click", () => {
     const mode = document.querySelector("#reportRoundingMode")?.value || "round";
-    document.querySelectorAll("#reportItemsBody tr").forEach((tr) => {
-        tr.dataset.manualRent = "0";
-        const area = tr.querySelector('[data-item-field="area"]').value;
-        const price = tr.querySelector('[data-item-field="unit_price"]').value;
+    document.querySelectorAll("#reportItemsBody .report-item-card").forEach((card) => {
+        card.dataset.manualRent = "0";
+        const area = card.querySelector('[data-item-field="area"]').value;
+        const price = card.querySelector('[data-item-field="unit_price"]').value;
         if (area || price) {
-            tr.querySelector('[data-item-field="annual_rent"]').value = String(calcRowAnnualRent(area, price, mode));
+            card.querySelector('[data-item-field="annual_rent"]').value = String(calcRowAnnualRent(area, price, mode));
         }
     });
     updateReportItemTotals();
@@ -2973,12 +3008,12 @@ document.querySelector("#recalcAllReportItemsBtn")?.addEventListener("click", ()
 
 document.querySelector("#reportRoundingMode")?.addEventListener("change", (event) => {
     const mode = event.target.value || "round";
-    document.querySelectorAll("#reportItemsBody tr").forEach((tr) => {
-        if (tr.dataset.manualRent === "1") return;
-        const area = tr.querySelector('[data-item-field="area"]').value;
-        const price = tr.querySelector('[data-item-field="unit_price"]').value;
+    document.querySelectorAll("#reportItemsBody .report-item-card").forEach((card) => {
+        if (card.dataset.manualRent === "1") return;
+        const area = card.querySelector('[data-item-field="area"]').value;
+        const price = card.querySelector('[data-item-field="unit_price"]').value;
         if (area || price) {
-            tr.querySelector('[data-item-field="annual_rent"]').value = String(calcRowAnnualRent(area, price, mode));
+            card.querySelector('[data-item-field="annual_rent"]').value = String(calcRowAnnualRent(area, price, mode));
         }
     });
     updateReportItemTotals();
@@ -2990,40 +3025,39 @@ document.querySelector("#reportItemsBody")?.addEventListener("input", (event) =>
     }
     const field = event.target.dataset.itemField;
     if (!field) return;
-    const tr = event.target.closest("tr");
-    if (!tr) return;
+    const card = event.target.closest(".report-item-card");
+    if (!card) return;
     const mode = document.querySelector("#reportRoundingMode")?.value || "round";
     if (field === "area" || field === "unit_price") {
-        if (tr.dataset.manualRent !== "1") {
-            const area = tr.querySelector('[data-item-field="area"]').value;
-            const price = tr.querySelector('[data-item-field="unit_price"]').value;
-            tr.querySelector('[data-item-field="annual_rent"]').value =
+        if (card.dataset.manualRent !== "1") {
+            const area = card.querySelector('[data-item-field="area"]').value;
+            const price = card.querySelector('[data-item-field="unit_price"]').value;
+            card.querySelector('[data-item-field="annual_rent"]').value =
                 (area && price) ? String(calcRowAnnualRent(area, price, mode)) : "";
         }
         updateReportItemTotals();
     } else if (field === "annual_rent") {
-        tr.dataset.manualRent = event.target.value.trim() !== "" ? "1" : "0";
+        card.dataset.manualRent = event.target.value.trim() !== "" ? "1" : "0";
         updateReportItemTotals();
     }
 });
 
 document.querySelector("#reportItemsBody")?.addEventListener("click", (event) => {
     if (event.target.dataset.fillNocert) {
-        const tr = event.target.closest("tr");
-        if (tr) {
-            const certEl = tr.querySelector('[data-item-field="cert_no"]');
+        const card = event.target.closest(".report-item-card");
+        if (card) {
+            const certEl = card.querySelector('[data-item-field="cert_no"]');
             certEl.value = "暂未办理产权证书";
-            autoResizeItemTextarea(certEl);
         }
         return;
     }
     if (event.target.dataset.removeReportItem) {
-        const tbody = document.querySelector("#reportItemsBody");
-        if (tbody.querySelectorAll("tr").length <= 1) {
+        const container = document.querySelector("#reportItemsBody");
+        if (container.querySelectorAll(".report-item-card").length <= 1) {
             alert("至少需保留 1 处估价对象明细。");
             return;
         }
-        event.target.closest("tr")?.remove();
+        event.target.closest(".report-item-card")?.remove();
         updateReportItemTotals();
     }
 });

@@ -880,100 +880,163 @@
             margin: 0;
         }
 
-        .report-items-wrap {
-            overflow-x: auto;
-            border: 1px solid var(--line);
-            background: #fff;
+        .report-items-cards {
+            display: grid;
+            gap: 14px;
         }
 
-        .report-items-table {
-            width: 100%;
-            min-width: 1120px;
-            border-collapse: collapse;
+        .report-item-card {
+            background: #fcfdff;
+            border: 1px solid #d5e0f0;
+            border-left: 4px solid var(--navy);
+            border-radius: 6px;
+            padding: 14px 16px 16px;
+            display: grid;
+            gap: 12px;
+            box-shadow: 0 2px 6px rgba(8, 33, 93, 0.04);
         }
 
-        .report-items-table th,
-        .report-items-table td {
-            padding: 9px 6px;
-            border-bottom: 1px solid var(--line);
-            vertical-align: top;
-            font-size: 13px;
-            text-align: left;
+        .report-item-card-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            padding-bottom: 8px;
+            border-bottom: 1px dashed #e1e8f4;
         }
 
-        .report-items-table th {
-            background: #f7f9fd;
+        .report-item-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 14px;
+            font-weight: 700;
             color: var(--navy);
-            white-space: nowrap;
-            padding: 10px 7px;
         }
 
-        .report-items-table input,
-        .report-items-table textarea {
+        .report-item-row-top {
+            display: grid;
+            grid-template-columns: 1.8fr 2.4fr 0.9fr 0.9fr 1.1fr;
+            gap: 12px;
+        }
+
+        .report-item-row-mid {
+            display: grid;
+            grid-template-columns: 1.1fr 1.1fr 1.2fr 1.8fr;
+            gap: 12px;
+        }
+
+        .report-item-field {
+            display: grid;
+            gap: 5px;
+        }
+
+        .report-item-field-label {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 6px;
+            font-size: 12.5px;
+            font-weight: 700;
+            color: #334766;
+        }
+
+        .report-item-card input,
+        .report-item-card textarea {
             width: 100%;
-            padding: 7px 9px;
-            border: 1px solid #d5dfee;
+            padding: 8px 10px;
+            border: 1px solid #cfdbee;
             border-radius: 4px;
             background: #fff;
             font: inherit;
-            font-size: 13px;
+            font-size: 13.5px;
             line-height: 1.5;
             color: var(--ink);
             transition: border-color 0.15s ease, box-shadow 0.15s ease;
         }
 
-        .report-items-table input:focus,
-        .report-items-table textarea:focus {
+        .report-item-card input:focus,
+        .report-item-card textarea:focus {
             outline: none;
             border-color: var(--navy);
             box-shadow: 0 0 0 2px rgba(8, 33, 93, 0.1);
         }
 
-        .report-items-table textarea.auto-grow-cell {
-            min-height: 56px;
+        .report-item-card input.rent-highlight {
+            background: #f4f8ff;
+            font-weight: 700;
+            color: var(--navy);
+        }
+
+        .report-item-card textarea.auto-grow-cell {
+            min-height: 54px;
             resize: vertical;
             overflow-y: hidden;
             display: block;
         }
 
-        .report-items-table input[type="number"]::-webkit-outer-spin-button,
-        .report-items-table input[type="number"]::-webkit-inner-spin-button {
+        .report-item-card input[type="number"]::-webkit-outer-spin-button,
+        .report-item-card input[type="number"]::-webkit-inner-spin-button {
             -webkit-appearance: none;
             margin: 0;
         }
 
-        .report-items-table input[type="number"] {
+        .report-item-card input[type="number"] {
             -moz-appearance: textfield;
         }
 
-        .report-items-table tfoot td {
-            background: #fafcff;
-            font-weight: 700;
-            color: var(--navy);
-            padding: 10px 8px;
-        }
-
-        .cert-cell-wrap {
-            position: relative;
-            display: grid;
-            gap: 4px;
-        }
-
         .mini-link-btn {
-            justify-self: start;
-            padding: 2px 7px;
-            font-size: 11px;
-            color: #35507a;
-            background: #eef3fc;
-            border: 1px solid #d7e2f4;
+            padding: 2px 8px;
+            font-size: 11.5px;
+            font-weight: 600;
+            color: #2b4c7e;
+            background: #eaf1fc;
+            border: 1px solid #ccddf5;
             border-radius: 3px;
             cursor: pointer;
+            white-space: nowrap;
             transition: background 0.15s ease;
         }
 
         .mini-link-btn:hover {
-            background: #dfe9fb;
+            background: #dbe7fa;
             color: var(--navy);
+        }
+
+        .report-items-summary-bar {
+            margin-top: 4px;
+            padding: 13px 18px;
+            background: #f4f8ff;
+            border: 1px solid #cfe0f8;
+            border-radius: 6px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 14px;
+        }
+
+        .report-summary-metrics {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 24px;
+        }
+
+        .report-summary-metric {
+            display: inline-flex;
+            align-items: baseline;
+            gap: 6px;
+            white-space: nowrap;
+            font-size: 13.5px;
+            color: #334766;
+        }
+
+        .report-summary-metric strong {
+            font-size: 17px;
+            font-weight: 800;
+            color: var(--navy);
+            white-space: nowrap;
         }
 
         .report-upload-grid {
@@ -1117,7 +1180,9 @@
             .admin-form,
             .password-form,
             .report-upload-grid,
-            .physical-sub-grid {
+            .physical-sub-grid,
+            .report-item-row-top,
+            .report-item-row-mid {
                 grid-template-columns: 1fr;
             }
 
@@ -1784,35 +1849,15 @@
                         </span>
                     </h4>
 
-                    <div class="full report-items-wrap">
-                        <table class="report-items-table">
-                            <thead>
-                                <tr>
-                                    <th style="width:36px;text-align:center;">序号</th>
-                                    <th style="min-width:140px;width:13%;">项目简称 / 房号</th>
-                                    <th style="min-width:185px;width:17%;">不动产权证号</th>
-                                    <th style="width:56px;">结构</th>
-                                    <th style="width:56px;">用途</th>
-                                    <th style="width:74px;">所在层/总层</th>
-                                    <th style="width:86px;">建筑面积(㎡)</th>
-                                    <th style="width:86px;">单价(元/天·㎡)</th>
-                                    <th style="width:92px;">年租金(元/年)</th>
-                                    <th style="min-width:260px;width:27%;">基本状况</th>
-                                    <th style="width:78px;">表内备注</th>
-                                    <th style="width:46px;text-align:center;">操作</th>
-                                </tr>
-                            </thead>
-                            <tbody id="reportItemsBody"></tbody>
-                            <tfoot>
-                                <tr>
-                                    <td colspan="6" style="text-align:right;">合计：</td>
-                                    <td id="reportTotalAreaCell">0.00 ㎡</td>
-                                    <td>—</td>
-                                    <td id="reportTotalRentCell">0 元/年</td>
-                                    <td colspan="3"><span class="field-note">公式：建筑面积 × 日单价 × 365（支持直接手改年租金）</span></td>
-                                </tr>
-                            </tfoot>
-                        </table>
+                    <div class="full">
+                        <div id="reportItemsBody" class="report-items-cards"></div>
+                        <div class="report-items-summary-bar" style="margin-top:12px;">
+                            <span class="field-note" style="margin:0;font-size:13px;color:#4a5d7a;">测算公式：建筑面积 × 日单价 × 365（年租金自动计算，也支持单处直接手动修改）</span>
+                            <div class="report-summary-metrics">
+                                <span class="report-summary-metric">合计建筑面积：<strong id="reportTotalAreaCell">0.00 ㎡</strong></span>
+                                <span class="report-summary-metric">合计评估年租金：<strong id="reportTotalRentCell">0 元/年</strong></span>
+                            </div>
+                        </div>
                     </div>
 
                     <h4 class="report-subhead full">
@@ -2201,6 +2246,6 @@
         </div>
     </div>
 
-    <script src="admin.js?v=20261227-ui-v3"></script>
+    <script src="admin.js?v=20261227-ui-v4"></script>
 </body>
 </html>
