@@ -1,0 +1,35 @@
+.info-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20rpx 0;
+  border-bottom: 1rpx solid #edf1f8;
+  gap: 16rpx;
+}
+
+.info-row:last-child {
+  border-bottom: none;
+  padding-bottom: 4rpx;
+}
+
+.info-k {
+  font-size: 26rpx;
+  color: #6b7b93;
+  flex-shrink: 0;
+}
+
+.info-v {
+  font-size: 26rpx;
+  color: #1d2733;
+  text-align: right;
+  word-break: break-all;
+}
+
+.info-v.link {
+  color: #08215d;
+  font-weight: 700;
+}
+
+.picker-val {
+  line-height: 82rpx;
+}

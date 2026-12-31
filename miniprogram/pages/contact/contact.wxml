@@ -1,0 +1,56 @@
+<view class="page-pad">
+  <!-- 联系方式卡片 -->
+  <view class="card">
+    <view class="section-head">
+      <text class="section-title">联系方式</text>
+    </view>
+    <view class="info-row" bindtap="callPhone">
+      <text class="info-k">咨询电话</text>
+      <text class="info-v link">15963107578（点击拨打）</text>
+    </view>
+    <view class="info-row" bindtap="copyText" data-text="zxpgpm@163.com">
+      <text class="info-k">价格拍卖邮箱</text>
+      <text class="info-v">zxpgpm@163.com</text>
+    </view>
+    <view class="info-row" bindtap="copyText" data-text="sdtaxtzx@163.com">
+      <text class="info-k">房地产评估邮箱</text>
+      <text class="info-v">sdtaxtzx@163.com</text>
+    </view>
+    <view class="info-row" bindtap="copyText" data-text="济南市历下区经十路11111号">
+      <text class="info-k">办公地址</text>
+      <text class="info-v">济南市历下区经十路11111号</text>
+    </view>
+  </view>
+
+  <!-- 在线提交咨询需求（直连官网 CMS 客户需求表） -->
+  <view class="card">
+    <view class="section-head">
+      <text class="section-title">在线提交业务需求</text>
+    </view>
+    <view class="field-group">
+      <text class="field-label">您的姓名</text>
+      <input class="field-input" type="text" placeholder="请填写联系人姓名" value="{{name}}" bindinput="onInput" data-field="name" />
+    </view>
+    <view class="field-group">
+      <text class="field-label">联系电话</text>
+      <input class="field-input" type="text" placeholder="请填写手机号或座机" value="{{phone}}" bindinput="onInput" data-field="phone" />
+    </view>
+    <view class="field-group">
+      <text class="field-label">单位名称</text>
+      <input class="field-input" type="text" placeholder="请填写公司或机构名称（个人可填个人）" value="{{company}}" bindinput="onInput" data-field="company" />
+    </view>
+    <view class="field-group">
+      <text class="field-label">咨询事项</text>
+      <picker mode="selector" range="{{topics}}" value="{{topicIndex}}" bindchange="onTopicChange">
+        <view class="field-input picker-val">{{topics[topicIndex]}}</view>
+      </picker>
+    </view>
+    <view class="field-group">
+      <text class="field-label">需求说明</text>
+      <textarea class="field-textarea" placeholder="请简述评估标的、拍卖资产或合作需求..." value="{{message}}" bindinput="onInput" data-field="message" maxlength="1000" />
+    </view>
+    <button class="btn-primary" loading="{{submitting}}" disabled="{{submitting}}" bindtap="submitInquiry">
+      提交业务需求
+    </button>
+  </view>
+</view>

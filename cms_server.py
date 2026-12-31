@@ -1150,7 +1150,7 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if not parts:
             return False
         first = parts[0]
-        if first in {"data", "report_assets", ".git", "__pycache__"} or first.startswith("."):
+        if first in {"data", "report_assets", "miniprogram", ".git", "__pycache__"} or first.startswith("."):
             return True
         lower = cleaned.lower()
         if lower.endswith((".py", ".pyc", ".db", ".sqlite", ".sqlite3", ".log", ".err", ".out", ".env")):
@@ -1489,6 +1489,14 @@ class CMSHandler(SimpleHTTPRequestHandler):
         self.error_json(404, "接口不存在")
 
     def get_session_token(self) -> str:
+        auth = (self.headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+            if token:
+                return token
+        header_token = (self.headers.get("X-Session-Token") or "").strip()
+        if header_token:
+            return header_token
         raw = self.headers.get("Cookie", "")
         jar = cookies.SimpleCookie(raw)
         if "cms_session" not in jar:
@@ -1872,7 +1880,10 @@ class CMSHandler(SimpleHTTPRequestHandler):
             )
         user_info = user_row_to_dict(user)
         redirect_to = "/admin" if user_info["is_admin"] else "/materials"
-        body = json_bytes({"ok": True, "user": user_info, "redirect": redirect_to})
+        resp_payload: dict[str, object] = {"ok": True, "user": user_info, "redirect": redirect_to}
+        if (self.headers.get("X-Client-Type") or "").strip().lower() == "miniprogram":
+            resp_payload["token"] = token
+        body = json_bytes(resp_payload)
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Set-Cookie", self.session_cookie_header(token, SESSION_SECONDS))

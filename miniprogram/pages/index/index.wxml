@@ -1,0 +1,111 @@
+<view class="home-page">
+  <!-- 顶部品牌深蓝横幅 -->
+  <view class="hero">
+    <view class="hero-brand">
+      <image class="hero-logo" src="/images/logo.png" mode="aspectFit" />
+      <view class="hero-titles">
+        <text class="hero-cn">山东众信土地房地产评估测绘有限公司</text>
+        <text class="hero-cn">山东众信价格评估拍卖有限公司</text>
+        <text class="hero-en">ZHONGXIN APPRAISAL · SURVEYING · AUCTION</text>
+      </view>
+    </view>
+    <view class="hero-tagline">价格公正 · 评估专业 · 拍卖规范 · 服务诚信</view>
+    <view class="hero-actions">
+      <view class="hero-btn gold" bindtap="goAuction">查看拍卖公告</view>
+      <view class="hero-btn ghost" bindtap="goContact">业务咨询委托</view>
+    </view>
+  </view>
+
+  <view class="page-pad">
+    <!-- 四大核心服务入口 -->
+    <view class="card">
+      <view class="section-head">
+        <text class="section-title">众信专业服务体系</text>
+        <text class="section-more" bindtap="goContact">了解详情 ›</text>
+      </view>
+      <view class="service-grid">
+        <view class="service-item" bindtap="goAuction">
+          <text class="service-tag">AUCTION</text>
+          <text class="service-name">拍卖服务</text>
+          <text class="service-desc">涉诉财物、产权及大宗资产公开处置</text>
+        </view>
+        <view class="service-item" bindtap="goContact" data-topic="价格评估">
+          <text class="service-tag">VALUATION</text>
+          <text class="service-name">价格评估</text>
+          <text class="service-desc">涉诉财物、征收补偿及专项价格鉴证</text>
+        </view>
+        <view class="service-item" bindtap="goContact" data-topic="房地产土地评估测绘">
+          <text class="service-tag">REAL ESTATE</text>
+          <text class="service-name">房地产土地评估测绘</text>
+          <text class="service-desc">房地估价、市场租金评估与测绘服务</text>
+        </view>
+        <view class="service-item" bindtap="goContact" data-topic="资产评估与司法辅助">
+          <text class="service-tag">JUDICIAL</text>
+          <text class="service-name">资产与司法辅助</text>
+          <text class="service-desc">省高院入册机构，规范高效协同交付</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 最新拍卖公告 -->
+    <view class="card">
+      <view class="section-head">
+        <text class="section-title">最新拍卖公告</text>
+        <text class="section-more" bindtap="goAuction">全部公告 ›</text>
+      </view>
+      <block wx:if="{{auctions.length}}">
+        <view class="notice-item" wx:for="{{auctions}}" wx:key="id" bindtap="openArticle" data-id="{{item.id}}">
+          <view class="notice-top">
+            <text class="pill {{item.download_access === 'free' ? 'pill-green' : 'pill-gold'}}">{{item.download_access === 'free' ? '免费资料' : '竞买公告'}}</text>
+            <text class="notice-date">{{item.published_at}}</text>
+          </view>
+          <view class="notice-title">{{item.title}}</view>
+          <view class="notice-summary" wx:if="{{item.summary}}">{{item.summary}}</view>
+        </view>
+      </block>
+      <view class="empty-box" wx:else>{{loading ? '正在加载拍卖公告...' : '暂无已发布的拍卖公告'}}</view>
+    </view>
+
+    <!-- 重点招商信息 -->
+    <view class="card">
+      <view class="section-head">
+        <text class="section-title">重点招商信息</text>
+        <text class="section-more" bindtap="goInvestment">全部招商 ›</text>
+      </view>
+      <block wx:if="{{investments.length}}">
+        <view class="notice-item" wx:for="{{investments}}" wx:key="id" bindtap="openArticle" data-id="{{item.id}}">
+          <view class="notice-top">
+            <text class="pill">{{item.tag || '招商推介'}}</text>
+            <text class="notice-date">{{item.published_at}}</text>
+          </view>
+          <view class="notice-title">{{item.title}}</view>
+        </view>
+      </block>
+      <view class="empty-box" wx:else>{{loading ? '正在加载招商信息...' : '暂无招商信息'}}</view>
+    </view>
+
+    <!-- 行业动态与案例 -->
+    <view class="card" wx:if="{{cases.length}}">
+      <view class="section-head">
+        <text class="section-title">项目案例与动态</text>
+      </view>
+      <view class="notice-item" wx:for="{{cases}}" wx:key="id" bindtap="openArticle" data-id="{{item.id}}">
+        <view class="notice-top">
+          <text class="pill pill-gray">{{item.tag || (item.category === 'case' ? '项目案例' : '行业动态')}}</text>
+          <text class="notice-date">{{item.published_at}}</text>
+        </view>
+        <view class="notice-title">{{item.title}}</view>
+      </view>
+    </view>
+
+    <!-- 底部联系卡片 -->
+    <view class="card contact-banner">
+      <view class="contact-banner-title">需要评估、拍卖或竞买资料协助？</view>
+      <view class="contact-banner-sub">济南市历下区经十路11111号 · 2005年成立</view>
+      <view class="contact-banner-btns">
+        <button class="btn-gold btn-sm" bindtap="callPhone">一键拨打 15963107578</button>
+        <button class="btn-outline btn-sm" bindtap="goContact">在线提交需求</button>
+      </view>
+    </view>
+  </view>
+</view>

@@ -1,0 +1,167 @@
+<view class="page-pad">
+  <view class="card empty-box" wx:if="{{loading}}">正在加载内容...</view>
+
+  <block wx:elif="{{article}}">
+    <!-- 文章主体卡片 -->
+    <view class="card">
+      <view class="art-badges">
+        <text class="pill pill-gold">{{categoryLabel}}</text>
+        <text class="pill pill-gray" wx:if="{{article.tag}}">{{article.tag}}</text>
+      </view>
+      <view class="art-title">{{article.title}}</view>
+      <view class="art-meta">
+        <text>发布日期：{{article.published_at}}</text>
+        <text>来源：山东众信</text>
+      </view>
+
+      <image wx:if="{{coverUrl}}" class="art-cover" src="{{coverUrl}}" mode="widthFix" bindtap="previewCover" />
+
+      <view class="art-external" wx:if="{{article.external_url}}">
+        <view class="muted" style="margin-bottom: 14rpx;">本文为外部平台发布内容，可复制链接在浏览器中打开查看：</view>
+        <view class="ext-url">{{article.external_url}}</view>
+        <button class="btn-outline btn-sm" bindtap="copyExternalUrl">复制原文链接</button>
+      </view>
+
+      <view class="art-body" wx:if="{{bodyHtml}}">
+        <rich-text nodes="{{bodyHtml}}" />
+      </view>
+      <view class="art-summary" wx:elif="{{article.summary}}">{{article.summary}}</view>
+    </view>
+
+    <!-- 拍卖/响应文件与缴费模块 -->
+    <view class="card" wx:if="{{showMaterialsCard}}">
+      <view class="section-head">
+        <text class="section-title">竞买响应文件与报名</text>
+        <text class="pill {{matInfo.has_access ? 'pill-green' : 'pill-gold'}}">
+          {{matInfo.has_access ? '已开通下载' : (matInfo.download_access === 'free' ? '免费开放' : '需缴费开通')}}
+        </text>
+      </view>
+
+      <!-- 状态 1：未登录 -->
+      <view wx:if="{{matInfo.requires_login}}" class="pay-box">
+        <view class="muted" style="margin-bottom: 20rpx;">
+          本公告关联 {{matInfo.count}} 份竞买响应文件，请先登录客户账号后办理缴费或下载。
+        </view>
+        <button class="btn-primary" bindtap="goLogin">登录 / 注册后下载竞买文件</button>
+      </view>
+
+      <!-- 状态 2：已登录但未开通缴费权限 -->
+      <view wx:elif="{{!matInfo.has_access}}" class="pay-box">
+        <view class="pay-guide">
+          <view class="pay-amount" wx:if="{{matInfo.fee_amount}}">
+            竞买文件费用：<text class="pay-price">¥ {{matInfo.fee_amount}}</text>
+          </view>
+          <view class="pay-note" wx:if="{{matInfo.fee_note}}">{{matInfo.fee_note}}</view>
+          <view class="pay-qr-wrap" wx:if="{{paymentQrUrl}}">
+            <image class="pay-qr" src="{{paymentQrUrl}}" mode="aspectFit" bindtap="previewQr" show-menu-by-longpress />
+            <text class="muted">点击放大或长按识别/保存收款码</text>
+          </view>
+        </view>
+
+        <!-- 最近提交的缴费凭证状态 -->
+        <view class="latest-pay" wx:if="{{matInfo.latest_payment}}">
+          <view class="latest-pay-row">
+            <text class="muted">最近单号：{{matInfo.latest_payment.order_no}}</text>
+            <text class="pill {{matInfo.latest_payment.status === 'paid' ? 'pill-green' : (matInfo.latest_payment.status === 'rejected' ? 'pill-red' : 'pill-gold')}}">
+              {{matInfo.latest_payment.status === 'pending' ? '待核对到账' : (matInfo.latest_payment.status === 'rejected' ? '审核未通过' : '已开通')}}
+            </text>
+          </view>
+          <view class="reject-note" wx:if="{{matInfo.latest_payment.review_note}}">
+            审核说明：{{matInfo.latest_payment.review_note}}
+          </view>
+        </view>
+
+        <!-- 上传付款凭证表单 -->
+        <view class="upload-section">
+          <view class="field-group">
+            <text class="field-label">上传付款凭证（转账回单或付款截图）</text>
+            <view class="file-picker-row">
+              <button class="btn-outline btn-sm" bindtap="chooseReceiptImage">选择截图 / 拍照</button>
+              <text class="picked-name" wx:if="{{receiptFileName}}">{{receiptFileName}}</text>
+            </view>
+          </view>
+          <view class="field-group">
+            <text class="field-label">付款备注（建议填写付款单位或流水尾号）</text>
+            <input
+              class="field-input"
+              type="text"
+              placeholder="例如：XX公司对公转账 / 微信转账尾号xxxx"
+              value="{{payerNote}}"
+              bindinput="onPayerNoteInput"
+            />
+          </view>
+          <button class="btn-primary" loading="{{submittingPay}}" disabled="{{submittingPay}}" bindtap="submitPaymentReceipt">
+            提交付款凭证等待核销
+          </button>
+        </view>
+      </view>
+
+      <!-- 状态 3：已开通下载权限（含管理员/内部人员） -->
+      <view wx:else>
+        <block wx:if="{{materials.length}}">
+          <view class="mat-item" wx:for="{{materials}}" wx:key="id">
+            <view class="mat-info">
+              <view class="mat-title">{{item.title}}</view>
+              <view class="muted">{{item.original_name}} · {{item.sizeText}}</view>
+            </view>
+            <button
+              class="btn-primary btn-sm"
+              bindtap="downloadMaterial"
+              data-id="{{item.id}}"
+              data-name="{{item.original_name}}"
+            >打开/下载</button>
+          </view>
+        </block>
+        <view class="muted" wx:else style="margin-bottom: 16rpx;">本公告暂未上传响应文件。</view>
+
+        <!-- 上传盖章报名材料 -->
+        <view class="sub-divider"></view>
+        <view class="section-head" style="margin-top: 20rpx;">
+          <text class="section-title">上传盖章报名材料</text>
+        </view>
+        <view class="muted" style="margin-bottom: 16rpx;">
+          可选择手机相册/拍照图片，或直接从微信聊天记录中选取 PDF / Word / Excel 盖章文件上传。
+        </view>
+        <view class="field-group">
+          <view class="file-picker-row">
+            <button class="btn-outline btn-sm" bindtap="chooseSubmissionFromChat">选微信文件(PDF/Word)</button>
+            <button class="btn-outline btn-sm" bindtap="chooseSubmissionImage">选相册图片</button>
+          </view>
+          <view class="picked-name" style="margin-top: 10rpx;" wx:if="{{subFileName}}">已选：{{subFileName}}</view>
+        </view>
+        <view class="field-group">
+          <input
+            class="field-input"
+            type="text"
+            placeholder="备注说明（可选，如标的编号、联系人）"
+            value="{{subNote}}"
+            bindinput="onSubNoteInput"
+          />
+        </view>
+        <button class="btn-gold" loading="{{submittingSub}}" disabled="{{submittingSub}}" bindtap="submitRegistrationFile">
+          提交盖章报名材料
+        </button>
+
+        <!-- 我已提交的本公告材料 -->
+        <view class="my-subs" wx:if="{{mySubmissions.length}}">
+          <view class="field-label" style="margin-top: 26rpx;">我已提交的本公告报名材料</view>
+          <view class="sub-item" wx:for="{{mySubmissions}}" wx:key="id">
+            <view class="sub-item-head">
+              <text class="sub-fname">{{item.original_name}}</text>
+              <text class="pill {{item.status === 'approved' ? 'pill-green' : (item.status === 'rejected' ? 'pill-red' : 'pill-gold')}}">
+                {{item.statusLabel}}
+              </text>
+            </view>
+            <view class="reject-note" wx:if="{{item.review_note}}">审核反馈：{{item.review_note}}</view>
+            <view class="sub-item-actions">
+              <text class="link-btn" bindtap="openSubmission" data-id="{{item.id}}" data-name="{{item.original_name}}">预览</text>
+              <text class="link-btn danger" wx:if="{{item.status !== 'approved'}}" bindtap="deleteSubmission" data-id="{{item.id}}">撤回</text>
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+  </block>
+
+  <view class="card empty-box" wx:else>文章不存在或已下架</view>
+</view>

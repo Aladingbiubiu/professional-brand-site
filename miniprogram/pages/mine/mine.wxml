@@ -1,0 +1,194 @@
+<view class="page-pad">
+  <!-- 未登录视图 -->
+  <block wx:if="{{!user}}">
+    <view class="card guest-card">
+      <image class="guest-logo" src="/images/logo.png" mode="aspectFit" />
+      <view class="guest-title">登录山东众信资料中心</view>
+      <view class="muted" style="margin: 10rpx 0 28rpx;">
+        登录后可查看已开通的竞买响应文件、跟踪缴费核销状态及上传盖章报名材料。
+      </view>
+      <view class="guest-btns">
+        <button class="btn-primary" bindtap="goLogin">账号登录</button>
+        <button class="btn-outline" bindtap="goRegister">客户注册</button>
+      </view>
+    </view>
+
+    <view class="card">
+      <view class="section-head">
+        <text class="section-title">常用服务与联系</text>
+      </view>
+      <view class="menu-row" bindtap="goContact">
+        <text>在线提交评估 / 拍卖业务咨询</text>
+        <text class="muted">›</text>
+      </view>
+      <view class="menu-row" bindtap="callPhone">
+        <text>服务咨询热线：15963107578</text>
+        <text class="muted">拨打 ›</text>
+      </view>
+      <view class="menu-row" bindtap="copyWebUrl">
+        <text>电脑端官网：zhongxinpm.cn</text>
+        <text class="muted">复制 ›</text>
+      </view>
+    </view>
+  </block>
+
+  <!-- 已登录视图 -->
+  <block wx:else>
+    <view class="profile-card">
+      <view class="profile-top">
+        <view>
+          <view class="profile-name">{{displayName}}</view>
+          <view class="profile-sub">{{user.company || '山东众信'}} · {{user.phone || user.username}}</view>
+        </view>
+        <text class="profile-role">{{roleLabel}}</text>
+      </view>
+      <view class="profile-actions">
+        <view class="profile-act-btn" bindtap="togglePwdPanel">修改密码</view>
+        <view class="profile-act-btn" bindtap="goContact">联系咨询</view>
+        <view class="profile-act-btn" bindtap="handleLogout">退出登录</view>
+      </view>
+    </view>
+
+    <!-- 展开修改密码表单 -->
+    <view class="card" wx:if="{{showPwdPanel}}">
+      <view class="section-head">
+        <text class="section-title">修改登录密码</text>
+        <text class="section-more" bindtap="togglePwdPanel">收起</text>
+      </view>
+      <view class="field-group">
+        <input class="field-input" password placeholder="请输入当前密码" value="{{oldPwd}}" bindinput="onPwdInput" data-field="oldPwd" />
+      </view>
+      <view class="field-group">
+        <input class="field-input" password placeholder="新密码（至少 8 位，含字母和数字）" value="{{newPwd}}" bindinput="onPwdInput" data-field="newPwd" />
+      </view>
+      <view class="field-group">
+        <input class="field-input" password placeholder="再次输入新密码" value="{{confirmPwd}}" bindinput="onPwdInput" data-field="confirmPwd" />
+      </view>
+      <button class="btn-primary btn-sm" loading="{{savingPwd}}" disabled="{{savingPwd}}" bindtap="savePassword">
+        保存新密码
+      </button>
+    </view>
+
+    <!-- 三大资料中心 Tab -->
+    <view class="portal-tabs">
+      <view class="portal-tab {{activeTab === 'materials' ? 'active' : ''}}" bindtap="switchPortalTab" data-tab="materials">
+        已开通文件
+      </view>
+      <view class="portal-tab {{activeTab === 'payments' ? 'active' : ''}}" bindtap="switchPortalTab" data-tab="payments">
+        缴费记录
+      </view>
+      <view class="portal-tab {{activeTab === 'submissions' ? 'active' : ''}}" bindtap="switchPortalTab" data-tab="submissions">
+        报名材料
+      </view>
+    </view>
+
+    <!-- Tab 1: 已开通文件 -->
+    <block wx:if="{{activeTab === 'materials'}}">
+      <view class="card" wx:if="{{isAdmin}}">
+        <view class="section-head">
+          <text class="section-title">{{roleLabel}}免审文件库</text>
+          <text class="muted">共 {{adminMaterials.length}} 份</text>
+        </view>
+        <block wx:if="{{adminMaterials.length}}">
+          <view class="file-row" wx:for="{{adminMaterials}}" wx:key="id">
+            <view class="file-info">
+              <view class="file-title">{{item.title}}</view>
+              <view class="muted">{{item.category}} · {{item.original_name}} ({{item.sizeText}})</view>
+            </view>
+            <button
+              class="btn-primary btn-sm"
+              bindtap="downloadAdminMaterial"
+              data-id="{{item.id}}"
+              data-name="{{item.original_name}}"
+            >打开</button>
+          </view>
+        </block>
+        <view class="empty-box" wx:else>暂无已上架的响应文件</view>
+      </view>
+
+      <block wx:else>
+        <block wx:if="{{unlockedGroups.length}}">
+          <view class="card" wx:for="{{unlockedGroups}}" wx:key="article_id" wx:for-item="grp">
+            <view class="group-head" bindtap="openArticle" data-id="{{grp.article_id}}">
+              <view>
+                <text class="pill {{grp.download_access === 'free' ? 'pill-green' : 'pill-gold'}}">
+                  {{grp.download_access === 'free' ? '免费开放' : '已缴费开通'}}
+                </text>
+                <view class="group-title">{{grp.article_title}}</view>
+              </view>
+              <text class="muted">公告 ›</text>
+            </view>
+            <view class="file-row" wx:for="{{grp.materials}}" wx:key="id">
+              <view class="file-info">
+                <view class="file-title">{{item.title}}</view>
+                <view class="muted">{{item.original_name}} · {{item.sizeText}}</view>
+              </view>
+              <button
+                class="btn-primary btn-sm"
+                bindtap="downloadMemberMaterial"
+                data-id="{{item.id}}"
+                data-article-id="{{grp.article_id}}"
+                data-name="{{item.original_name}}"
+              >打开</button>
+            </view>
+          </view>
+        </block>
+        <view class="card empty-box" wx:else>
+          <view style="margin-bottom: 18rpx;">暂未开通任何公告的竞买文件下载权限</view>
+          <view class="muted" style="margin-bottom: 24rpx;">请前往「拍卖公告」选择具体项目缴费并提交付款凭证。</view>
+          <button class="btn-primary btn-sm" bindtap="goAuction">前往拍卖公告</button>
+        </view>
+      </block>
+    </block>
+
+    <!-- Tab 2: 我的缴费记录 -->
+    <block wx:elif="{{activeTab === 'payments'}}">
+      <block wx:if="{{payments.length}}">
+        <view class="card" wx:for="{{payments}}" wx:key="id">
+          <view class="item-top">
+            <text class="pill {{item.status === 'paid' ? 'pill-green' : (item.status === 'rejected' ? 'pill-red' : 'pill-gold')}}">
+              {{item.statusLabel}}
+            </text>
+            <text class="muted">{{item.dateText}}</text>
+          </view>
+          <view class="item-title" bindtap="openArticle" data-id="{{item.article_id}}">
+            {{item.article_title || ('公告 #' + item.article_id)}}
+          </view>
+          <view class="muted">单号：{{item.order_no}}{{item.amount ? (' · ¥' + item.amount) : ''}}</view>
+          <view class="muted" wx:if="{{item.payer_note}}" style="margin-top: 6rpx;">备注：{{item.payer_note}}</view>
+          <view class="reject-text" wx:if="{{item.review_note}}">审核意见：{{item.review_note}}</view>
+          <view class="item-actions">
+            <button class="btn-outline btn-sm" wx:if="{{item.receipt_original_name}}" bindtap="openReceipt" data-id="{{item.id}}" data-name="{{item.receipt_original_name}}">查看凭证</button>
+            <button class="btn-primary btn-sm" bindtap="openArticle" data-id="{{item.article_id}}">{{item.status === 'paid' ? '前往下载' : '查看公告'}}</button>
+          </view>
+        </view>
+      </block>
+      <view class="card empty-box" wx:else>暂无缴费记录</view>
+    </block>
+
+    <!-- Tab 3: 我的报名材料 -->
+    <block wx:else>
+      <block wx:if="{{submissions.length}}">
+        <view class="card" wx:for="{{submissions}}" wx:key="id">
+          <view class="item-top">
+            <text class="pill {{item.status === 'approved' ? 'pill-green' : (item.status === 'rejected' ? 'pill-red' : 'pill-gold')}}">
+              {{item.statusLabel}}
+            </text>
+            <text class="muted">{{item.dateText}}</text>
+          </view>
+          <view class="item-title">{{item.original_name}}</view>
+          <view class="muted">{{item.article_title || item.project_name || '-'}} · {{item.sizeText}}</view>
+          <view class="reject-text" wx:if="{{item.review_note}}">审阅反馈：{{item.review_note}}</view>
+          <view class="item-actions">
+            <button class="btn-outline btn-sm" bindtap="openSubmission" data-id="{{item.id}}" data-name="{{item.original_name}}">预览文件</button>
+            <button class="btn-danger btn-sm" wx:if="{{item.status !== 'approved'}}" bindtap="deleteSubmission" data-id="{{item.id}}">撤回</button>
+          </view>
+        </view>
+      </block>
+      <view class="card empty-box" wx:else>
+        <view style="margin-bottom: 16rpx;">暂无已提交的报名材料</view>
+        <view class="muted">可在已开通的拍卖公告详情页上传盖章报名材料。</view>
+      </view>
+    </block>
+  </block>
+</view>

@@ -1,0 +1,41 @@
+<view class="page-pad">
+  <view class="search-bar">
+    <input
+      class="search-input"
+      type="text"
+      placeholder="搜索拍卖公告标题或关键词..."
+      value="{{keyword}}"
+      bindinput="onSearchInput"
+      confirm-type="search"
+    />
+    <text class="search-clear" wx:if="{{keyword}}" bindtap="clearSearch">清空</text>
+  </view>
+
+  <block wx:if="{{filteredList.length}}">
+    <view class="card article-card" wx:for="{{filteredList}}" wx:key="id" bindtap="openArticle" data-id="{{item.id}}">
+      <view class="article-meta">
+        <view class="meta-left">
+          <text class="pill {{item.download_access === 'free' ? 'pill-green' : 'pill-gold'}}">{{item.download_access === 'free' ? '免费下载' : '需缴费开通'}}</text>
+          <text class="pill pill-gray" wx:if="{{item.tag}}">{{item.tag}}</text>
+        </view>
+        <text class="muted">{{item.published_at}}</text>
+      </view>
+      <view class="article-title">{{item.title}}</view>
+      <view class="article-summary" wx:if="{{item.summary}}">{{item.summary}}</view>
+      <view class="article-foot">
+        <text class="muted">点击查看公告详情与竞买响应文件</text>
+        <text class="go-link">查看详情 ›</text>
+      </view>
+    </view>
+  </block>
+
+  <view class="card empty-box" wx:else>
+    {{loading ? '正在加载拍卖公告...' : '暂无匹配的拍卖公告'}}
+  </view>
+
+  <view class="load-more" wx:if="{{filteredList.length}}">
+    <text wx:if="{{loadingMore}}">正在加载更多...</text>
+    <text wx:elif="{{page < totalPages}}" bindtap="loadMore">点击加载更多</text>
+    <text wx:else>已显示全部 {{total}} 条拍卖公告</text>
+  </view>
+</view>

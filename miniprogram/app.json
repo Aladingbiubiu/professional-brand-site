@@ -1,0 +1,53 @@
+{
+  "pages": [
+    "pages/index/index",
+    "pages/auction/auction",
+    "pages/investment/investment",
+    "pages/mine/mine",
+    "pages/article/article",
+    "pages/login/login",
+    "pages/contact/contact"
+  ],
+  "window": {
+    "navigationBarBackgroundColor": "#08215d",
+    "navigationBarTitleText": "山东众信评估拍卖",
+    "navigationBarTextStyle": "white",
+    "backgroundColor": "#f4f6fb",
+    "backgroundTextStyle": "dark"
+  },
+  "tabBar": {
+    "color": "#7b879a",
+    "selectedColor": "#08215d",
+    "backgroundColor": "#ffffff",
+    "borderStyle": "black",
+    "list": [
+      {
+        "pagePath": "pages/index/index",
+        "text": "首页",
+        "iconPath": "images/tab-home.png",
+        "selectedIconPath": "images/tab-home-active.png"
+      },
+      {
+        "pagePath": "pages/auction/auction",
+        "text": "拍卖公告",
+        "iconPath": "images/tab-auction.png",
+        "selectedIconPath": "images/tab-auction-active.png"
+      },
+      {
+        "pagePath": "pages/investment/investment",
+        "text": "招商信息",
+        "iconPath": "images/tab-invest.png",
+        "selectedIconPath": "images/tab-invest-active.png"
+      },
+      {
+        "pagePath": "pages/mine/mine",
+        "text": "资料与我的",
+        "iconPath": "images/tab-mine.png",
+        "selectedIconPath": "images/tab-mine-active.png"
+      }
+    ]
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json",
+  "lazyCodeLoading": "requiredComponents"
+}

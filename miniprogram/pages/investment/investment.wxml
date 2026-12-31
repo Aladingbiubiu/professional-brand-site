@@ -1,0 +1,38 @@
+<view class="page-pad">
+  <!-- 细分标签横向筛选 -->
+  <scroll-view class="tag-scroll" scroll-x enable-flex>
+    <view class="tag-row">
+      <view
+        wx:for="{{tags}}"
+        wx:key="value"
+        class="tag-chip {{activeTag === item.value ? 'active' : ''}}"
+        bindtap="selectTag"
+        data-tag="{{item.value}}"
+      >
+        {{item.label}}
+      </view>
+    </view>
+  </scroll-view>
+
+  <block wx:if="{{list.length}}">
+    <view class="card invest-card" wx:for="{{list}}" wx:key="id" bindtap="openArticle" data-id="{{item.id}}">
+      <image wx:if="{{item.coverUrl}}" class="invest-cover" src="{{item.coverUrl}}" mode="aspectFill" />
+      <view class="invest-meta">
+        <text class="pill pill-gold">{{item.tag || '招商推介'}}</text>
+        <text class="muted">{{item.published_at}}</text>
+      </view>
+      <view class="invest-title">{{item.title}}</view>
+      <view class="invest-summary" wx:if="{{item.summary}}">{{item.summary}}</view>
+    </view>
+  </block>
+
+  <view class="card empty-box" wx:else>
+    {{loading ? '正在加载招商信息...' : '当前分类暂无招商信息'}}
+  </view>
+
+  <view class="load-more" wx:if="{{list.length}}">
+    <text wx:if="{{loadingMore}}">正在加载更多...</text>
+    <text wx:elif="{{page < totalPages}}" bindtap="loadMore">点击加载更多</text>
+    <text wx:else>已显示全部 {{total}} 条招商信息</text>
+  </view>
+</view>
