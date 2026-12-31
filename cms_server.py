@@ -32,6 +32,18 @@ from report_generator import (
     normalize_uploaded_image,
     render_appraisal_report_docx,
 )
+from wechat_publisher import (
+    DEFAULT_OA_QR_PATH,
+    DEFAULT_WX_OA_APPID,
+    DEFAULT_WX_OA_AUTHOR,
+    DEFAULT_WX_OA_COVER,
+    TEMPLATE_CATALOG,
+    build_brand_footer_html,
+    get_access_token,
+    invalidate_wechat_token_cache,
+    render_template_html,
+    sync_article_to_wechat_draft,
+)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -137,6 +149,9 @@ def article_row_to_dict(row: sqlite3.Row) -> dict:
         "download_access": row["download_access"] if "download_access" in keys and row["download_access"] else "paid",
         "fee_amount": row["fee_amount"] if "fee_amount" in keys and row["fee_amount"] else "",
         "fee_note": row["fee_note"] if "fee_note" in keys and row["fee_note"] else "",
+        "wx_draft_media_id": row["wx_draft_media_id"] if "wx_draft_media_id" in keys and row["wx_draft_media_id"] else "",
+        "wx_publish_id": row["wx_publish_id"] if "wx_publish_id" in keys and row["wx_publish_id"] else "",
+        "wx_synced_at": row["wx_synced_at"] if "wx_synced_at" in keys and row["wx_synced_at"] else "",
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -557,6 +572,40 @@ def get_payment_settings(conn: sqlite3.Connection) -> dict[str, str]:
         "default_fee_note": data.get("default_fee_note", "请按公告要求完成竞买文件费用缴纳后，上传付款回单或截图；工作人员核对到账后即可下载本公告竞买文件。"),
         "payment_qr_image": data.get("payment_qr_image", ""),
     }
+
+
+def get_wechat_oa_settings(conn: sqlite3.Connection, include_secret: bool = False) -> dict[str, object]:
+    keys = (
+        "wx_oa_appid",
+        "wx_oa_appsecret",
+        "wx_oa_author",
+        "wx_oa_default_cover",
+        "wx_oa_miniprogram_qr",
+        "wx_oa_auto_footer",
+    )
+    placeholders = ", ".join("?" for _ in keys)
+    rows = conn.execute(
+        f"select key, value from site_settings where key in ({placeholders})",
+        keys,
+    ).fetchall()
+    stored = {r["key"]: r["value"] for r in rows}
+    secret = (stored.get("wx_oa_appsecret") or "").strip()
+    appid = (stored.get("wx_oa_appid") or "").strip() or DEFAULT_WX_OA_APPID
+    result: dict[str, object] = {
+        "wx_oa_appid": appid,
+        "wx_oa_author": (stored.get("wx_oa_author") or "").strip() or DEFAULT_WX_OA_AUTHOR,
+        "wx_oa_default_cover": (stored.get("wx_oa_default_cover") or "").strip() or DEFAULT_WX_OA_COVER,
+        "wx_oa_miniprogram_qr": (stored.get("wx_oa_miniprogram_qr") or "").strip(),
+        "wx_oa_auto_footer": (stored.get("wx_oa_auto_footer") or "1").strip() != "0",
+        "has_secret": bool(secret),
+        "secret_hint": (f"已配置（尾号 {secret[-4:]}）" if len(secret) >= 4 else ("已配置" if secret else "")),
+        "oa_qr_path": DEFAULT_OA_QR_PATH,
+        "server_ip": "124.222.51.198",
+    }
+    if include_secret:
+        result["wx_oa_appsecret"] = secret
+        result["wx_oa_auto_footer"] = "1" if result["wx_oa_auto_footer"] else "0"
+    return result
 
 
 def download_log_row_to_dict(row: sqlite3.Row) -> dict:
@@ -999,6 +1048,9 @@ def init_db() -> None:
                 ("download_access", "text not null default 'paid'"),
                 ("fee_amount", "text not null default ''"),
                 ("fee_note", "text not null default ''"),
+                ("wx_draft_media_id", "text not null default ''"),
+                ("wx_publish_id", "text not null default ''"),
+                ("wx_synced_at", "text not null default ''"),
             ],
         )
         conn.execute(
@@ -1232,6 +1284,15 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/admin/articles":
             self.handle_admin_articles(parsed)
             return
+        if parsed.path == "/api/admin/article-templates":
+            self.handle_admin_get_article_templates()
+            return
+        if parsed.path == "/api/admin/wechat-oa/settings":
+            self.handle_admin_get_wechat_oa_settings()
+            return
+        if parsed.path == "/api/admin/wechat-oa/status":
+            self.handle_admin_get_wechat_oa_status()
+            return
         if parsed.path == "/api/admin/inquiries":
             self.handle_admin_inquiries(parsed)
             return
@@ -1313,6 +1374,19 @@ class CMSHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/admin/articles":
             self.handle_save_article()
             return
+        if parsed.path == "/api/admin/articles/quick-publish":
+            self.handle_admin_quick_publish_article()
+            return
+        if re.fullmatch(r"/api/admin/articles/\d+/sync-wechat", parsed.path):
+            article_id = int(parsed.path.split("/")[4])
+            self.handle_admin_sync_article_wechat(article_id)
+            return
+        if parsed.path == "/api/admin/article-templates/render":
+            self.handle_admin_render_article_template()
+            return
+        if parsed.path == "/api/admin/wechat-oa/test":
+            self.handle_admin_test_wechat_oa()
+            return
         if parsed.path == "/api/admin/upload":
             self.handle_upload()
             return
@@ -1376,6 +1450,9 @@ class CMSHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/admin/payment-settings":
             self.handle_admin_save_payment_settings()
+            return
+        if parsed.path == "/api/admin/wechat-oa/settings":
+            self.handle_admin_save_wechat_oa_settings()
             return
         if parsed.path.startswith("/api/admin/payments/"):
             self.handle_admin_review_payment(self.article_id_from_path(parsed.path))
@@ -4279,6 +4356,263 @@ class CMSHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(docx_bytes)))
         self.end_headers()
         self.wfile.write(docx_bytes)
+
+    def handle_admin_get_article_templates(self) -> None:
+        if not self.require_admin():
+            return
+        with db() as conn:
+            oa_cfg = get_wechat_oa_settings(conn, include_secret=False)
+        footer_html = build_brand_footer_html(
+            DEFAULT_OA_QR_PATH,
+            str(oa_cfg.get("wx_oa_miniprogram_qr") or ""),
+        )
+        self.write_json({
+            "ok": True,
+            "templates": TEMPLATE_CATALOG,
+            "footer_html": footer_html,
+            "oa_configured": bool(oa_cfg.get("has_secret")),
+            "oa_appid": oa_cfg.get("wx_oa_appid"),
+        })
+
+    def handle_admin_render_article_template(self) -> None:
+        if not self.require_admin():
+            return
+        payload = self.read_json()
+        with db() as conn:
+            oa_cfg = get_wechat_oa_settings(conn, include_secret=False)
+        raw_images = payload.get("images")
+        images = [str(x).strip() for x in raw_images if str(x).strip()] if isinstance(raw_images, list) else []
+        html_out = render_template_html(
+            template_id=(payload.get("template_id") or "auction_blue").strip(),
+            title=(payload.get("title") or "").strip(),
+            summary=(payload.get("summary") or "").strip(),
+            body_text=payload.get("body_text") or "",
+            images=images,
+            meta=payload.get("meta") if isinstance(payload.get("meta"), dict) else {},
+            published_at=(payload.get("published_at") or datetime.now().strftime("%Y-%m-%d")).strip(),
+            include_footer=bool(payload.get("include_footer", True)),
+            oa_qr_path=DEFAULT_OA_QR_PATH,
+            mp_qr_path=str(oa_cfg.get("wx_oa_miniprogram_qr") or ""),
+        )
+        self.write_json({"ok": True, "html": html_out})
+
+    def handle_admin_get_wechat_oa_status(self) -> None:
+        if not self.require_admin():
+            return
+        with db() as conn:
+            cfg = get_wechat_oa_settings(conn, include_secret=False)
+        self.write_json({
+            "ok": True,
+            "wx_oa_appid": cfg["wx_oa_appid"],
+            "has_secret": cfg["has_secret"],
+            "wx_oa_auto_footer": cfg["wx_oa_auto_footer"],
+        })
+
+    def handle_admin_get_wechat_oa_settings(self) -> None:
+        if not self.require_manager():
+            return
+        with db() as conn:
+            cfg = get_wechat_oa_settings(conn, include_secret=False)
+        self.write_json({"ok": True, "settings": cfg})
+
+    def handle_admin_save_wechat_oa_settings(self) -> None:
+        if not self.require_manager():
+            return
+        payload = self.read_json()
+        appid = (payload.get("wx_oa_appid") or DEFAULT_WX_OA_APPID).strip()[:64]
+        appsecret = (payload.get("wx_oa_appsecret") or "").strip()[:128]
+        author = (payload.get("wx_oa_author") or DEFAULT_WX_OA_AUTHOR).strip()[:32]
+        default_cover = (payload.get("wx_oa_default_cover") or DEFAULT_WX_OA_COVER).strip()[:300]
+        mp_qr = (payload.get("wx_oa_miniprogram_qr") or "").strip()[:300]
+        auto_footer = "1" if payload.get("wx_oa_auto_footer", True) else "0"
+        timestamp = now_iso()
+
+        updates: list[tuple[str, str]] = [
+            ("wx_oa_appid", appid),
+            ("wx_oa_author", author),
+            ("wx_oa_default_cover", default_cover),
+            ("wx_oa_miniprogram_qr", mp_qr),
+            ("wx_oa_auto_footer", auto_footer),
+        ]
+        if appsecret:
+            updates.append(("wx_oa_appsecret", appsecret))
+
+        with db() as conn:
+            for k, v in updates:
+                conn.execute(
+                    """
+                    insert into site_settings (key, value, updated_at) values (?, ?, ?)
+                    on conflict(key) do update set value = excluded.value, updated_at = excluded.updated_at
+                    """,
+                    (k, v, timestamp),
+                )
+            cfg = get_wechat_oa_settings(conn, include_secret=False)
+        invalidate_wechat_token_cache()
+        self.write_json({"ok": True, "settings": cfg})
+
+    def handle_admin_test_wechat_oa(self) -> None:
+        if not self.require_manager():
+            return
+        with db() as conn:
+            cfg = get_wechat_oa_settings(conn, include_secret=True)
+        try:
+            get_access_token(str(cfg["wx_oa_appid"]), str(cfg["wx_oa_appsecret"]), force_refresh=True)
+        except RuntimeError as exc:
+            self.error_json(400, str(exc))
+            return
+        self.write_json({"ok": True, "message": f"服务号（{cfg['wx_oa_appid']}）连接验证成功，可随时一键推送图文到草稿箱！"})
+
+    def handle_admin_sync_article_wechat(self, article_id: int) -> None:
+        if not self.require_admin():
+            return
+        payload = self.read_json()
+        publish_now = bool(payload.get("publish_now"))
+        with db() as conn:
+            row = conn.execute("select * from articles where id = ?", (article_id,)).fetchone()
+            if not row:
+                self.error_json(404, "文章不存在")
+                return
+            oa_cfg = get_wechat_oa_settings(conn, include_secret=True)
+        article_dict = article_row_to_dict(row)
+        try:
+            sync_res = sync_article_to_wechat_draft(
+                article=article_dict,
+                settings={k: str(v) for k, v in oa_cfg.items()},
+                root_dir=ROOT,
+                site_url=SITE_URL,
+                publish_now=publish_now,
+            )
+        except RuntimeError as exc:
+            self.error_json(400, str(exc))
+            return
+
+        synced_at = now_iso()
+        with db() as conn:
+            conn.execute(
+                """
+                update articles
+                set wx_draft_media_id = ?, wx_publish_id = ?, wx_synced_at = ?, updated_at = ?
+                where id = ?
+                """,
+                (
+                    sync_res["media_id"],
+                    sync_res["publish_id"] or article_dict.get("wx_publish_id") or "",
+                    synced_at,
+                    synced_at,
+                    article_id,
+                ),
+            )
+            updated_row = conn.execute("select * from articles where id = ?", (article_id,)).fetchone()
+        msg = (
+            "已同步并提交到服务号发布队列（不占每月4次群发额度）。"
+            if sync_res["published"]
+            else ("已更新服务号草稿箱中的图文内容，请前往公众号后台预览群发。" if sync_res["updated"] else "已成功推送至服务号草稿箱，请前往公众号后台预览并群发。")
+        )
+        self.write_json({
+            "ok": True,
+            "message": msg,
+            "sync": sync_res,
+            "article": article_row_to_dict(updated_row),
+        })
+
+    def handle_admin_quick_publish_article(self) -> None:
+        if not self.require_admin():
+            return
+        payload = self.read_json()
+        title = (payload.get("title") or "").strip()
+        if not title:
+            self.error_json(400, "请填写标题")
+            return
+        category = (payload.get("category") or "auction").strip()
+        if category not in CATEGORIES:
+            category = "auction"
+        status = (payload.get("status") or "published").strip()
+        if status not in STATUSES:
+            status = "published"
+        tag = (payload.get("tag") or "").strip()
+        if category == "investment" and tag not in INVESTMENT_TAGS:
+            tag = tag or "其他"
+        published_at = (payload.get("published_at") or datetime.now().strftime("%Y-%m-%d")).strip()
+        summary = (payload.get("summary") or "").strip()
+        body_text = (payload.get("body_text") or "").strip()
+        template_id = (payload.get("template_id") or "auction_blue").strip()
+        raw_images = payload.get("images")
+        images = [str(x).strip() for x in raw_images if str(x).strip()] if isinstance(raw_images, list) else []
+        cover_image = (payload.get("cover_image") or (images[0] if images else "")).strip()
+        download_access = (payload.get("download_access") or "paid").strip()
+        if download_access not in DOWNLOAD_ACCESS_MODES:
+            download_access = "paid"
+        include_footer = bool(payload.get("include_footer", True))
+        sync_wechat = bool(payload.get("sync_wechat", False))
+        publish_wechat = bool(payload.get("publish_wechat", False))
+        meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+
+        with db() as conn:
+            oa_cfg = get_wechat_oa_settings(conn, include_secret=True)
+
+        body_html = render_template_html(
+            template_id=template_id,
+            title=title,
+            summary=summary,
+            body_text=body_text,
+            images=images,
+            meta=meta,
+            published_at=published_at,
+            include_footer=include_footer,
+            oa_qr_path=DEFAULT_OA_QR_PATH,
+            mp_qr_path=str(oa_cfg.get("wx_oa_miniprogram_qr") or ""),
+        )
+        if not summary:
+            plain = re.sub(r"\s+", " ", body_text).strip()
+            summary = (plain[:110] + ("..." if len(plain) > 110 else "")) if plain else title
+
+        timestamp = now_iso()
+        with db() as conn:
+            cur = conn.execute(
+                """
+                insert into articles
+                (title, category, published_at, summary, body, external_url, cover_image, status, sort_order, tag,
+                 download_access, fee_amount, fee_note, created_at, updated_at)
+                values (?, ?, ?, ?, ?, '', ?, ?, 0, ?, ?, '', '', ?, ?)
+                """,
+                (title, category, published_at, summary, body_html, cover_image, status, tag, download_access, timestamp, timestamp),
+            )
+            article_id = cur.lastrowid
+            row = conn.execute("select * from articles where id = ?", (article_id,)).fetchone()
+        article_dict = article_row_to_dict(row)
+
+        wechat_result: dict[str, object] = {"attempted": False, "ok": False, "message": ""}
+        if sync_wechat or publish_wechat:
+            wechat_result["attempted"] = True
+            try:
+                sync_res = sync_article_to_wechat_draft(
+                    article=article_dict,
+                    settings={k: str(v) for k, v in oa_cfg.items()},
+                    root_dir=ROOT,
+                    site_url=SITE_URL,
+                    publish_now=publish_wechat,
+                )
+                synced_at = now_iso()
+                with db() as conn:
+                    conn.execute(
+                        "update articles set wx_draft_media_id = ?, wx_publish_id = ?, wx_synced_at = ? where id = ?",
+                        (sync_res["media_id"], sync_res["publish_id"], synced_at, article_id),
+                    )
+                    row = conn.execute("select * from articles where id = ?", (article_id,)).fetchone()
+                article_dict = article_row_to_dict(row)
+                wechat_result["ok"] = True
+                wechat_result["message"] = (
+                    "已同步并发布至服务号" if sync_res["published"] else "已同步至服务号草稿箱"
+                )
+            except RuntimeError as exc:
+                wechat_result["ok"] = False
+                wechat_result["message"] = str(exc)
+
+        self.write_json({
+            "ok": True,
+            "article": article_dict,
+            "wechat_sync": wechat_result,
+        })
 
     def handle_save_article(self, article_id: int | None = None) -> None:
         if not self.require_admin():

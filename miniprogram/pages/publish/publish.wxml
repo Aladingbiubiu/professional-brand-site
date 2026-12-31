@@ -1,0 +1,133 @@
+<view class="page-pad">
+  <!-- 模板选择 -->
+  <view class="card">
+    <view class="section-head">
+      <text class="section-title">1. 选择公众号精美排版模板</text>
+    </view>
+    <view class="tpl-grid">
+      <view
+        wx:for="{{templates}}"
+        wx:key="id"
+        class="tpl-item {{templateId === item.id ? 'active' : ''}}"
+        style="border-top: 8rpx solid {{item.accent}};"
+        bindtap="selectTemplate"
+        data-id="{{item.id}}"
+      >
+        <view class="tpl-name">{{item.shortName}}</view>
+        <view class="tpl-desc">{{item.shortDesc}}</view>
+      </view>
+    </view>
+  </view>
+
+  <!-- 基础信息 -->
+  <view class="card">
+    <view class="section-head">
+      <text class="section-title">2. 填写公告 / 推文内容</text>
+    </view>
+
+    <view class="field-group">
+      <text class="field-label">标题 *</text>
+      <input class="field-input" type="text" maxlength="64" placeholder="请输入公告或推文标题（建议30字内）" value="{{title}}" bindinput="onInput" data-field="title" />
+    </view>
+
+    <view class="two-col">
+      <view class="field-group">
+        <text class="field-label">发布栏目</text>
+        <picker mode="selector" range="{{categoryLabels}}" value="{{categoryIndex}}" bindchange="onCategoryChange">
+          <view class="field-input picker-val">{{categoryLabels[categoryIndex]}}</view>
+        </picker>
+      </view>
+      <view class="field-group" wx:if="{{categoryValues[categoryIndex] === 'investment'}}">
+        <text class="field-label">招商细分类型</text>
+        <picker mode="selector" range="{{investTags}}" value="{{tagIndex}}" bindchange="onTagChange">
+          <view class="field-input picker-val">{{investTags[tagIndex]}}</view>
+        </picker>
+      </view>
+      <view class="field-group" wx:elif="{{categoryValues[categoryIndex] === 'auction'}}">
+        <text class="field-label">竞买文件下载</text>
+        <picker mode="selector" range="{{accessLabels}}" value="{{accessIndex}}" bindchange="onAccessChange">
+          <view class="field-input picker-val">{{accessLabels[accessIndex]}}</view>
+        </picker>
+      </view>
+      <view class="field-group" wx:else>
+        <text class="field-label">标签（选填）</text>
+        <input class="field-input" type="text" placeholder="例如：公告 / 观察" value="{{customTag}}" bindinput="onInput" data-field="customTag" />
+      </view>
+    </view>
+
+    <view class="field-group">
+      <text class="field-label">公告文号 / 开拍时间（选填）</text>
+      <input class="field-input" type="text" placeholder="例如：鲁众信拍告字[2026]第018号" value="{{docNo}}" bindinput="onInput" data-field="docNo" />
+    </view>
+
+    <view class="field-group">
+      <text class="field-label">起拍价 / 保证金高亮提示（选填）</text>
+      <input class="field-input" type="text" placeholder="例如：起拍价 128万元 ｜ 竞买保证金 20万元" value="{{priceInfo}}" bindinput="onInput" data-field="priceInfo" />
+    </view>
+
+    <view class="field-group">
+      <text class="field-label">正文内容 *</text>
+      <textarea
+        class="field-textarea body-textarea"
+        placeholder="输入标的介绍、拍卖安排、现场看样或合作亮点（换行自动分段；输入“## 小标题”可自动生成精美胶囊小标题）"
+        value="{{bodyText}}"
+        bindinput="onInput"
+        data-field="bodyText"
+        maxlength="4000"
+      />
+    </view>
+  </view>
+
+  <!-- 现场实拍图片 -->
+  <view class="card">
+    <view class="section-head">
+      <text class="section-title">3. 上传实景照片（选填，最多 9 张）</text>
+      <text class="muted">{{images.length}} / 9</text>
+    </view>
+    <view class="muted" style="margin-bottom: 18rpx;">默认第 1 张作为封面图，点击其他照片可设为封面。</view>
+    <view class="photo-grid">
+      <view class="photo-cell" wx:for="{{images}}" wx:key="path">
+        <image class="photo-img" src="{{item.previewUrl}}" mode="aspectFill" bindtap="setAsCover" data-index="{{index}}" />
+        <view class="photo-cover-tag" wx:if="{{index === coverIndex}}">封面</view>
+        <view class="photo-rm" catchtap="removePhoto" data-index="{{index}}">×</view>
+      </view>
+      <view class="photo-add" wx:if="{{images.length < 9}}" bindtap="choosePhotos">
+        <text class="photo-add-plus">+</text>
+        <text class="muted">{{uploadingImg ? '上传中...' : '选图 / 拍照'}}</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- 全网同步选项 -->
+  <view class="card">
+    <view class="section-head">
+      <text class="section-title">4. 全网同步发布设置</text>
+    </view>
+    <view class="switch-row">
+      <view>
+        <view class="switch-title">自动追加底部众信关注名片</view>
+        <view class="muted">附带服务号二维码、热线 15963107578 及官网</view>
+      </view>
+      <switch checked="{{includeFooter}}" color="#08215d" bindchange="onFooterSwitch" />
+    </view>
+    <view class="switch-row">
+      <view>
+        <view class="switch-title">同步推送到服务号草稿箱</view>
+        <view class="muted">
+          {{oaConfigured ? ('服务号 ' + oaAppId + ' 已就绪，推送后可直接在公众号群发') : '请先在电脑后台「公众号同步配置」填入 AppSecret'}}
+        </view>
+      </view>
+      <switch checked="{{syncWechat}}" color="#1b6b3a" bindchange="onSyncWechatSwitch" />
+    </view>
+
+    <button
+      class="btn-primary"
+      style="margin-top: 24rpx;"
+      loading="{{submitting}}"
+      disabled="{{submitting || uploadingImg}}"
+      bindtap="handleQuickPublish"
+    >
+      一键发布至官网、小程序{{syncWechat ? ' + 服务号草稿箱' : ''}}
+    </button>
+  </view>
+</view>

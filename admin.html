@@ -1291,6 +1291,9 @@
                         <button id="navStaffBtn" class="nav-item-btn hidden" type="button" data-view="staff">
                             <span>内部人员管理</span>
                         </button>
+                        <button id="navWechatOaBtn" class="nav-item-btn hidden" type="button" data-view="wechat_oa">
+                            <span>公众号同步配置</span>
+                        </button>
                         <button class="nav-item-btn" type="button" data-view="settings">
                             <span>账号安全</span>
                         </button>
@@ -1403,6 +1406,7 @@
                     </thead>
                     <tbody id="articleRows"></tbody>
                 </table>
+                <p id="articlesListMessage" class="admin-message"></p>
             </section>
 
             <!-- 2b. 内容编辑（独立整页长表单） -->
@@ -1461,7 +1465,19 @@
                     <label class="full">本公告收款说明（留空则使用全局默认收款信息）<textarea name="fee_note" rows="2" placeholder="可填写本公告专属的对公账号或转账备注要求"></textarea></label>
                     <label class="full">摘要<textarea name="summary" rows="3"></textarea></label>
                     <div class="full rich-editor-wrap">
-                        <strong>正文</strong>
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                            <strong>正文（支持套用公众号精美排版模板，官网、小程序、服务号三端同步）</strong>
+                            <span id="wxSyncStatusBadge" class="status-pill hidden"></span>
+                        </div>
+                        <div class="rich-toolbar" style="background:#f2f6ff;border-color:#c9daf6;" aria-label="公众号精美排版模板">
+                            <div class="toolbar-group">
+                                <span style="font-size:13px;font-weight:700;color:var(--navy);">一键排版模板：</span>
+                                <button type="button" data-apply-template="auction_blue" style="border-color:#0b3b8c;color:#0b3b8c;">套用：蓝白拍卖公告</button>
+                                <button type="button" data-apply-template="property_gold" style="border-color:#b47c24;color:#925f10;">套用：暖金实景推介</button>
+                                <button type="button" data-apply-template="promo_red" style="border-color:#b81d24;color:#a8181f;">套用：红金招商推文</button>
+                                <button type="button" id="insertBrandFooterBtn">插入底部众信关注名片</button>
+                            </div>
+                        </div>
                         <textarea name="body" class="hidden" rows="8"></textarea>
                         <div class="rich-toolbar" aria-label="正文编辑工具栏">
                             <div class="toolbar-group">
@@ -1526,7 +1542,9 @@
                         <span class="field-note">标记为“通用模板”的文件会自动出现在所有拍卖公告中，无需重复勾选；此处可为本公告额外勾选项目专属文件。</span>
                     </div>
                     <div class="admin-actions full">
-                        <button class="admin-btn" type="submit">保存内容</button>
+                        <button class="admin-btn" type="submit">保存内容（官网 + 小程序）</button>
+                        <button id="saveAndSyncWxBtn" class="admin-btn success" type="button">保存并同步到服务号草稿箱</button>
+                        <button id="syncAndPublishWxBtn" class="admin-btn light" type="button">同步并直接发布到服务号</button>
                         <button id="previewBtn" class="admin-btn light" type="button">前台预览</button>
                         <button id="clearFormBtn" class="admin-btn light" type="button">重置为空白</button>
                     </div>
@@ -2067,7 +2085,50 @@
                 </table>
             </section>
 
-            <!-- 10b. 账号安全设置 -->
+            <!-- 10b. 公众号同步配置（仅第一类管理人员可见） -->
+            <section id="wechatOaPanel" class="admin-card hidden">
+                <h3 style="margin-top:0;">微信公众号（服务号）一键同步配置</h3>
+                <div style="padding:14px 16px;background:#f4f8ff;border:1px solid #d5e3f8;border-left:4px solid var(--gold);margin-bottom:18px;font-size:13px;line-height:1.8;color:#273752;">
+                    <strong>首次开通只需 2 步：</strong><br>
+                    1. 登录微信服务号后台 → <strong>设置与开发 → 基本配置 → IP白名单</strong>，将腾讯云服务器公网 IP
+                    <code id="wxServerIpCode" style="padding:2px 6px;background:#fff;border:1px solid #cbd7ec;color:var(--navy);font-weight:700;">124.222.51.198</code>
+                    <button id="copyServerIpBtn" class="admin-btn light sm" type="button" style="margin-left:6px;">复制 IP</button>
+                    加入白名单。<br>
+                    2. 在同页面获取服务号的 <strong>AppSecret（开发者密码）</strong> 填入下方并保存，点击「测试服务号连接」提示成功后，即可在电脑端或小程序端实现「编辑一次，全网同步」。
+                </div>
+                <form id="wechatOaForm" class="admin-form">
+                    <label>服务号 AppID
+                        <input name="wx_oa_appid" type="text" value="wx49151001a12b381a" required placeholder="例如：wx49151001a12b381a">
+                    </label>
+                    <label>服务号 AppSecret（留空则保持原密码不变）
+                        <input name="wx_oa_appsecret" type="password" autocomplete="new-password" placeholder="粘贴服务号开发者密码">
+                        <span id="wxSecretStatusHint" class="field-note">尚未配置 AppSecret</span>
+                    </label>
+                    <label>图文默认作者
+                        <input name="wx_oa_author" type="text" value="山东众信" maxlength="16" placeholder="例如：山东众信">
+                    </label>
+                    <label>默认封面图路径（文章未设封面时自动使用）
+                        <input name="wx_oa_default_cover" type="text" value="assets/share-cover.jpg" placeholder="assets/share-cover.jpg">
+                    </label>
+                    <label>小程序码路径（选填，将与服务号二维码并排显示在文章尾部名片）
+                        <input name="wx_oa_miniprogram_qr" type="text" placeholder="uploads/miniprogram-qr.jpg">
+                    </label>
+                    <label>上传小程序码图片（可选）
+                        <input id="wxMpQrUpload" type="file" accept="image/*">
+                    </label>
+                    <label class="checkbox-row full">
+                        <input id="wxAutoFooterCheck" name="wx_oa_auto_footer" type="checkbox" checked>
+                        <span>同步到服务号时，若正文未包含底部名片，自动追加「山东众信关注名片（含服务号二维码、联系方式）」</span>
+                    </label>
+                    <div class="admin-actions full">
+                        <button class="admin-btn" type="submit">保存公众号配置</button>
+                        <button id="testWechatOaBtn" class="admin-btn success" type="button">测试服务号连接</button>
+                    </div>
+                </form>
+                <p id="wechatOaMessage" class="admin-message"></p>
+            </section>
+
+            <!-- 10c. 账号安全设置 -->
             <section id="settingsPanel" class="admin-card hidden">
                 <h3 style="margin-top:0;">账号安全</h3>
                 <p id="currentAccountBanner" class="field-note" style="color:var(--navy);font-weight:700;margin-bottom:6px;"></p>
@@ -2246,6 +2307,6 @@
         </div>
     </div>
 
-    <script src="admin.js?v=20261227-ui-v4"></script>
+    <script src="admin.js?v=20261231-wxoa-v1"></script>
 </body>
 </html>

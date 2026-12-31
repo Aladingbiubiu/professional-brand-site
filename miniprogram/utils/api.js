@@ -222,8 +222,14 @@ function normalizeRichHtml(rawHtml) {
     const clean = rel.replace(/^\/+/, "");
     return `src="${BASE_URL}/${clean}"`;
   });
-  // Ensure images fit mobile width cleanly
+  // Ensure images fit mobile width cleanly without blowing up sized QR/icon images
   html = html.replace(/<img\b([^>]*)>/gi, (_, attrs) => {
+    const styleMatch = /\sstyle=(["'])([^"']*)\1/i.exec(attrs);
+    if (styleMatch && /\bwidth\s*:\s*\d+px/i.test(styleMatch[2])) {
+      const merged = `${styleMatch[2]};max-width:100%;height:auto;`;
+      const updated = attrs.replace(styleMatch[0], ` style="${merged}"`);
+      return `<img${updated} />`;
+    }
     const cleaned = attrs
       .replace(/\s(width|height)=["'][^"']*["']/gi, "")
       .replace(/\sstyle=["'][^"']*["']/gi, "");

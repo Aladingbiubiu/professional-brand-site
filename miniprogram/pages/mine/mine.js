@@ -132,6 +132,10 @@ Page({
     wx.navigateTo({ url: "/pages/contact/contact" });
   },
 
+  goQuickPublish() {
+    wx.navigateTo({ url: "/pages/publish/publish" });
+  },
+
   openArticle(e) {
     const id = e.currentTarget.dataset.id;
     if (id) {

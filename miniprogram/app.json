@@ -7,7 +7,8 @@
     "pages/article/article",
     "pages/login/login",
     "pages/contact/contact",
-    "pages/legal/legal"
+    "pages/legal/legal",
+    "pages/publish/publish"
   ],
   "window": {
     "navigationBarBackgroundColor": "#08215d",

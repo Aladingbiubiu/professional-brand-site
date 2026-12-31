@@ -193,3 +193,31 @@
   padding: 20rpx 0 10rpx;
   font-size: 24rpx;
 }
+
+.quick-pub-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  background: linear-gradient(135deg, #fffdf7 0%, #f6f9ff 100%);
+  border: 1rpx solid #dfc084;
+  border-left: 8rpx solid #d5a45a;
+}
+
+.quick-pub-left {
+  flex: 1;
+}
+
+.quick-pub-title {
+  font-size: 30rpx;
+  font-weight: 700;
+  color: #08215d;
+  margin: 8rpx 0 4rpx;
+}
+
+.quick-pub-arrow {
+  font-size: 26rpx;
+  font-weight: 700;
+  color: #08215d;
+  white-space: nowrap;
+}

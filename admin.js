@@ -124,6 +124,7 @@ const panels = {
     report_editor: document.querySelector("#reportEditorPanel"),
     report_presets: document.querySelector("#reportPresetsPanel"),
     staff: document.querySelector("#staffPanel"),
+    wechat_oa: document.querySelector("#wechatOaPanel"),
     settings: document.querySelector("#settingsPanel"),
 };
 
@@ -140,6 +141,7 @@ const viewToNavKey = {
     report_editor: "reports",
     report_presets: "report_presets",
     staff: "staff",
+    wechat_oa: "wechat_oa",
     settings: "settings",
 };
 
@@ -155,6 +157,7 @@ const viewToGroup = {
     report_editor: "appraisal",
     report_presets: "appraisal",
     staff: "system",
+    wechat_oa: "system",
     settings: "system",
 };
 
@@ -372,7 +375,7 @@ document.querySelectorAll("[data-preset-tab]").forEach((btn) => {
 
 // ==================== 主视图路由切换 ====================
 function switchView(view) {
-    if (view === "staff" && !state.currentUser?.is_manager) {
+    if ((view === "staff" || view === "wechat_oa") && !state.currentUser?.is_manager) {
         view = "dashboard";
     }
     state.currentView = view;
@@ -405,6 +408,7 @@ function switchView(view) {
         report_editor: ["撰写 / 编辑评估报告", "录入查勘信息、动态标的测算表与附件照片，一键生成原版排版 Word 报告。"],
         report_presets: ["机构与估价师证照库", "维护房地产估价机构信息、机构双证及注册房地产估价师资格证书预置库。"],
         staff: ["内部人员管理", "管理人员专属页面：添加、编辑、启停或重置第二类“内部人员”账号。"],
+        wechat_oa: ["公众号同步配置", "配置微信服务号开发者参数与底部关注名片，实现电脑后台与小程序一键同步推文。"],
         settings: ["账号安全", "修改当前登录账号的密码。"],
     };
     const meta = titles[view] || ["管理后台", ""];
@@ -449,6 +453,8 @@ function switchView(view) {
         loadReportPresets();
     } else if (view === "staff") {
         loadStaff();
+    } else if (view === "wechat_oa") {
+        loadWechatOaSettings();
     }
 
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -493,6 +499,7 @@ async function checkLogin() {
             : (data.user.display_name || data.user.username);
         userInfo.textContent = `${displayTitle} · ${catLabel}`;
         document.querySelector("#navStaffBtn")?.classList.toggle("hidden", !data.user.is_manager);
+        document.querySelector("#navWechatOaBtn")?.classList.toggle("hidden", !data.user.is_manager);
         const acctBanner = document.querySelector("#currentAccountBanner");
         if (acctBanner) {
             acctBanner.textContent = `当前登录账号：${data.user.username}${data.user.display_name && data.user.display_name !== data.user.username ? `（${data.user.display_name}）` : ""} · 人员类别：${catLabel}`;
@@ -803,7 +810,10 @@ function renderRows() {
     }
     rows.innerHTML = list.map((article) => `
         <tr>
-            <td><strong>${escapeHtml(article.title)}</strong></td>
+            <td>
+                <strong>${escapeHtml(article.title)}</strong>
+                ${article.wx_draft_media_id ? `<br><span class="status-pill active" style="margin-top:4px;">${article.wx_publish_id ? "已发布服务号" : "已推服务号草稿"}</span>` : ""}
+            </td>
             <td>${categoryLabels[article.category] || article.category}</td>
             <td>${escapeHtml(article.tag || "-")}</td>
             <td><span class="status-pill ${article.status === "published" ? "active" : (article.status === "archived" ? "disabled" : "pending")}">${statusLabels[article.status] || article.status}</span></td>
@@ -811,6 +821,7 @@ function renderRows() {
             <td>
                 <div class="inline-actions">
                     <button class="admin-btn light sm" type="button" data-edit="${article.id}">编辑</button>
+                    <button class="admin-btn success sm" type="button" data-sync-wx="${article.id}">推公众号</button>
                     <button class="admin-btn danger sm" type="button" data-delete="${article.id}">删除</button>
                 </div>
             </td>
@@ -897,6 +908,7 @@ function fillForm(article = null) {
     if (modeTitle) {
         modeTitle.textContent = article?.id ? `正在编辑：${article.title}` : "发布新内容";
     }
+    updateWxSyncBadge(article);
 
     updateTagHelp();
     updateCoverPreview(form.elements.cover_image.value);
@@ -1006,12 +1018,113 @@ document.querySelector("#bodyImageBtn").addEventListener("click", () => {
     document.querySelector("#bodyImageUpload").click();
 });
 
+function updateWxSyncBadge(article) {
+    const badge = document.querySelector("#wxSyncStatusBadge");
+    if (!badge) return;
+    if (article && article.wx_draft_media_id) {
+        const label = article.wx_publish_id ? "已同步并发布至服务号" : "已同步至服务号草稿箱";
+        const ts = article.wx_synced_at ? ` · ${formatDateTime(article.wx_synced_at)}` : "";
+        badge.textContent = `${label}${ts}`;
+        badge.className = "status-pill active";
+    } else {
+        badge.textContent = "";
+        badge.className = "status-pill hidden";
+    }
+}
+
+async function saveCurrentArticle() {
+    const form = document.querySelector("#articleForm");
+    const id = form.elements.id.value;
+    const message = document.querySelector("#editorMessage");
+    showMessage(message, "正在整理正文图片并保存，请稍候...");
+    await normalizeEditorImages();
+    const saved = await request(id ? `/api/admin/articles/${id}` : "/api/admin/articles", {
+        method: id ? "PUT" : "POST",
+        body: JSON.stringify(formPayload()),
+    });
+    form.elements.id.value = saved.article.id;
+    const modeTitle = document.querySelector("#articleEditorModeTitle");
+    if (modeTitle) modeTitle.textContent = `正在编辑：${saved.article.title}`;
+    updateWxSyncBadge(saved.article);
+    await loadArticles();
+    return saved.article;
+}
+
+document.querySelectorAll("[data-apply-template]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+        const templateId = btn.dataset.applyTemplate;
+        const form = document.querySelector("#articleForm");
+        const message = document.querySelector("#editorMessage");
+        const existingText = (editor().innerText || "").trim();
+        let bodyText = "";
+        if (existingText) {
+            if (!confirm("当前正文已有内容。点击「确定」将把现有文字自动套入所选模板并重新排版；点击「取消」放弃。")) {
+                return;
+            }
+            bodyText = existingText;
+        }
+        showMessage(message, "正在生成公众号精美排版模板...");
+        try {
+            const res = await request("/api/admin/article-templates/render", {
+                method: "POST",
+                body: JSON.stringify({
+                    template_id: templateId,
+                    title: form.elements.title.value.trim() || "拍卖公告",
+                    summary: form.elements.summary.value.trim(),
+                    body_text: bodyText,
+                    published_at: form.elements.published_at.value,
+                    include_footer: true,
+                }),
+            });
+            setEditorContent(res.html);
+            showMessage(message, "已套用精美排版模板！可直接点击正文中的文字或插入图片进行修改。");
+        } catch (error) {
+            showMessage(message, error.message, true);
+        }
+    });
+});
+
+document.querySelector("#insertBrandFooterBtn")?.addEventListener("click", async () => {
+    const message = document.querySelector("#editorMessage");
+    try {
+        const data = await request("/api/admin/article-templates");
+        if (data.footer_html) {
+            editor().innerHTML = `${editor().innerHTML}${data.footer_html}`;
+            syncEditorToTextarea();
+            showMessage(message, "已将「山东众信底部关注名片」插入正文末尾。");
+        }
+    } catch (error) {
+        showMessage(message, error.message, true);
+    }
+});
+
 document.querySelector("#articleRows").addEventListener("click", async (event) => {
     const editId = event.target.dataset.edit;
+    const syncWxId = event.target.dataset.syncWx;
     const deleteId = event.target.dataset.delete;
+    const listMsg = document.querySelector("#articlesListMessage");
     if (editId) {
         const article = state.articles.find((item) => String(item.id) === editId);
         fillForm(article);
+        return;
+    }
+    if (syncWxId) {
+        const btn = event.target;
+        btn.disabled = true;
+        showMessage(listMsg, "正在上传图片并推送到服务号草稿箱，请稍候...");
+        try {
+            const res = await request(`/api/admin/articles/${syncWxId}/sync-wechat`, {
+                method: "POST",
+                body: JSON.stringify({ publish_now: false }),
+            });
+            showMessage(listMsg, res.message || "已推送到服务号草稿箱。");
+            await loadArticles();
+        } catch (error) {
+            showMessage(listMsg, error.message, true);
+        } finally {
+            btn.disabled = false;
+        }
+        return;
     }
     if (deleteId && confirm("确定删除这条内容吗？")) {
         await request(`/api/admin/articles/${deleteId}`, { method: "DELETE" });
@@ -1021,23 +1134,138 @@ document.querySelector("#articleRows").addEventListener("click", async (event) =
 
 document.querySelector("#articleForm").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const form = event.currentTarget;
-    const id = form.elements.id.value;
     const message = document.querySelector("#editorMessage");
     try {
-        showMessage(message, "正在整理正文图片并保存，请稍候...");
-        await normalizeEditorImages();
-        const saved = await request(id ? `/api/admin/articles/${id}` : "/api/admin/articles", {
-            method: id ? "PUT" : "POST",
-            body: JSON.stringify(formPayload()),
-        });
-        form.elements.id.value = saved.article.id;
-        const modeTitle = document.querySelector("#articleEditorModeTitle");
-        if (modeTitle) modeTitle.textContent = `正在编辑：${saved.article.title}`;
-        showMessage(message, "内容已保存。点击左上角“返回内容列表”可回到总览。");
-        await loadArticles();
+        await saveCurrentArticle();
+        showMessage(message, "内容已保存并同步到官网与小程序。点击左上角“返回内容列表”可回到总览。");
     } catch (error) {
         showMessage(message, error.message, true);
+    }
+});
+
+async function handleSaveAndSyncWechat(publishNow) {
+    const form = document.querySelector("#articleForm");
+    if (!form.reportValidity()) return;
+    if (publishNow && !confirm("确认将本文章同步并直接提交到服务号发布队列吗？（不占用每月4次群发次数，生成永久可分享推文）")) {
+        return;
+    }
+    const message = document.querySelector("#editorMessage");
+    const draftBtn = document.querySelector("#saveAndSyncWxBtn");
+    const pubBtn = document.querySelector("#syncAndPublishWxBtn");
+    if (draftBtn) draftBtn.disabled = true;
+    if (pubBtn) pubBtn.disabled = true;
+    try {
+        const article = await saveCurrentArticle();
+        showMessage(message, "官网与小程序已保存，正在转存图片并同步至服务号，请稍候...");
+        const syncRes = await request(`/api/admin/articles/${article.id}/sync-wechat`, {
+            method: "POST",
+            body: JSON.stringify({ publish_now: publishNow }),
+        });
+        updateWxSyncBadge(syncRes.article);
+        showMessage(message, `全网同步成功：官网与小程序已更新；${syncRes.message || "已推送至服务号。"}`);
+        await loadArticles();
+    } catch (error) {
+        showMessage(message, `官网与小程序已保存，但同步服务号失败：${error.message}`, true);
+    } finally {
+        if (draftBtn) draftBtn.disabled = false;
+        if (pubBtn) pubBtn.disabled = false;
+    }
+}
+
+document.querySelector("#saveAndSyncWxBtn")?.addEventListener("click", () => handleSaveAndSyncWechat(false));
+document.querySelector("#syncAndPublishWxBtn")?.addEventListener("click", () => handleSaveAndSyncWechat(true));
+
+// ==================== 公众号（服务号）同步配置 ====================
+async function loadWechatOaSettings() {
+    if (!state.currentUser?.is_manager) return;
+    const msg = document.querySelector("#wechatOaMessage");
+    try {
+        const data = await request("/api/admin/wechat-oa/settings");
+        const s = data.settings || {};
+        const form = document.querySelector("#wechatOaForm");
+        if (!form) return;
+        form.elements.wx_oa_appid.value = s.wx_oa_appid || "wx49151001a12b381a";
+        form.elements.wx_oa_appsecret.value = "";
+        form.elements.wx_oa_author.value = s.wx_oa_author || "山东众信";
+        form.elements.wx_oa_default_cover.value = s.wx_oa_default_cover || "assets/share-cover.jpg";
+        form.elements.wx_oa_miniprogram_qr.value = s.wx_oa_miniprogram_qr || "";
+        const autoFooter = document.querySelector("#wxAutoFooterCheck");
+        if (autoFooter) autoFooter.checked = s.wx_oa_auto_footer !== false;
+        const secretHint = document.querySelector("#wxSecretStatusHint");
+        if (secretHint) {
+            secretHint.textContent = s.has_secret
+                ? `状态：${s.secret_hint || "已配置"}（留空保存将保留原密钥）`
+                : "状态：尚未配置 AppSecret，请填写服务号开发者密码后保存";
+        }
+        const ipCode = document.querySelector("#wxServerIpCode");
+        if (ipCode && s.server_ip) ipCode.textContent = s.server_ip;
+        showMessage(msg, "");
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    }
+}
+
+document.querySelector("#copyServerIpBtn")?.addEventListener("click", async () => {
+    const ip = document.querySelector("#wxServerIpCode")?.textContent?.trim() || "124.222.51.198";
+    try {
+        await navigator.clipboard.writeText(ip);
+        showMessage(document.querySelector("#wechatOaMessage"), `已复制服务器公网 IP：${ip}`);
+    } catch (_) {
+        prompt("请复制服务器 IP 添加到公众号白名单：", ip);
+    }
+});
+
+document.querySelector("#wxMpQrUpload")?.addEventListener("change", async (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+    const msg = document.querySelector("#wechatOaMessage");
+    showMessage(msg, "正在上传小程序码图片...");
+    try {
+        const path = await uploadImageFile(file, { maxWidth: 800 });
+        document.querySelector("#wechatOaForm").elements.wx_oa_miniprogram_qr.value = path;
+        showMessage(msg, `小程序码已上传：${path}，请点击“保存公众号配置”生效。`);
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    } finally {
+        event.target.value = "";
+    }
+});
+
+document.querySelector("#wechatOaForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const msg = document.querySelector("#wechatOaMessage");
+    try {
+        await request("/api/admin/wechat-oa/settings", {
+            method: "PUT",
+            body: JSON.stringify({
+                wx_oa_appid: form.elements.wx_oa_appid.value.trim(),
+                wx_oa_appsecret: form.elements.wx_oa_appsecret.value.trim(),
+                wx_oa_author: form.elements.wx_oa_author.value.trim(),
+                wx_oa_default_cover: form.elements.wx_oa_default_cover.value.trim(),
+                wx_oa_miniprogram_qr: form.elements.wx_oa_miniprogram_qr.value.trim(),
+                wx_oa_auto_footer: document.querySelector("#wxAutoFooterCheck").checked,
+            }),
+        });
+        await loadWechatOaSettings();
+        showMessage(msg, "公众号同步配置已保存。可点击「测试服务号连接」确认是否连通。");
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    }
+});
+
+document.querySelector("#testWechatOaBtn")?.addEventListener("click", async () => {
+    const msg = document.querySelector("#wechatOaMessage");
+    const btn = document.querySelector("#testWechatOaBtn");
+    if (btn) btn.disabled = true;
+    showMessage(msg, "正在连接微信服务器验证服务号凭证，请稍候...");
+    try {
+        const res = await request("/api/admin/wechat-oa/test", { method: "POST", body: "{}" });
+        showMessage(msg, res.message || "连接成功！");
+    } catch (error) {
+        showMessage(msg, error.message, true);
+    } finally {
+        if (btn) btn.disabled = false;
     }
 });
 

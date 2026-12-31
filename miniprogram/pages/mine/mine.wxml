@@ -57,6 +57,16 @@
       </view>
     </view>
 
+    <!-- 内部快捷全网发文入口（仅管理人员与内部人员可见，外部客户不可见） -->
+    <view class="card quick-pub-card" wx:if="{{isAdmin}}" bindtap="goQuickPublish">
+      <view class="quick-pub-left">
+        <text class="pill pill-gold">内部专属</text>
+        <view class="quick-pub-title">快捷发布公告 / 推文（全网同步）</view>
+        <view class="muted">套用精美模板 + 现场拍图 → 官网 + 小程序 + 服务号草稿箱</view>
+      </view>
+      <view class="quick-pub-arrow">去发文 ›</view>
+    </view>
+
     <!-- 展开修改密码表单 -->
     <view class="card" wx:if="{{showPwdPanel}}">
       <view class="section-head">
