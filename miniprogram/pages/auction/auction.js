@@ -78,8 +78,16 @@ Page({
 
   onShareAppMessage() {
     return {
-      title: "拍卖公告 | 山东众信价格评估拍卖有限公司",
+      title: "众信评估 · 拍卖公告",
       path: "/pages/auction/auction",
+      imageUrl: "/images/share-cover.jpg",
+    };
+  },
+
+  onShareTimeline() {
+    return {
+      title: "众信评估 · 拍卖公告",
+      imageUrl: "/images/share-cover.jpg",
     };
   },
 });

@@ -76,8 +76,16 @@ Page({
 
   onShareAppMessage() {
     return {
-      title: "招商信息 | 山东众信价格评估拍卖有限公司",
+      title: "众信评估 · 招商信息",
       path: "/pages/investment/investment",
+      imageUrl: "/images/share-cover.jpg",
+    };
+  },
+
+  onShareTimeline() {
+    return {
+      title: "众信评估 · 招商信息",
+      imageUrl: "/images/share-cover.jpg",
     };
   },
 });

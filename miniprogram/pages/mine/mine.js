@@ -255,4 +255,12 @@ Page({
     const type = e.currentTarget.dataset.type || "privacy";
     wx.navigateTo({ url: `/pages/legal/legal?type=${type}` });
   },
+
+  onShareAppMessage() {
+    return {
+      title: "众信评估",
+      path: "/pages/index/index",
+      imageUrl: "/images/share-cover.jpg",
+    };
+  },
 });

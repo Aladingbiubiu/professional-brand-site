@@ -280,8 +280,17 @@ Page({
 
   onShareAppMessage() {
     return {
-      title: (this.data.article && this.data.article.title) || "山东众信拍卖公告",
+      title: (this.data.article && this.data.article.title) || "众信评估",
       path: `/pages/article/article?id=${this.data.articleId}`,
+      imageUrl: this.data.coverUrl || "/images/share-cover.jpg",
+    };
+  },
+
+  onShareTimeline() {
+    return {
+      title: (this.data.article && this.data.article.title) || "众信评估",
+      query: `id=${this.data.articleId}`,
+      imageUrl: this.data.coverUrl || "/images/share-cover.jpg",
     };
   },
 });

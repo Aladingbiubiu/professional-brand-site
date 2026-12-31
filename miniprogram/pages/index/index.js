@@ -62,8 +62,16 @@ Page({
 
   onShareAppMessage() {
     return {
-      title: "山东众信价格评估拍卖有限公司",
+      title: "众信评估",
       path: "/pages/index/index",
+      imageUrl: "/images/share-cover.jpg",
+    };
+  },
+
+  onShareTimeline() {
+    return {
+      title: "众信评估",
+      imageUrl: "/images/share-cover.jpg",
     };
   },
 });

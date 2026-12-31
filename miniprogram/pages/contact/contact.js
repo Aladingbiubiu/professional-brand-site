@@ -108,4 +108,12 @@ Page({
       success: () => wx.showToast({ title: "已复制到剪贴板", icon: "success" }),
     });
   },
+
+  onShareAppMessage() {
+    return {
+      title: "众信评估",
+      path: "/pages/index/index",
+      imageUrl: "/images/share-cover.jpg",
+    };
+  },
 });
