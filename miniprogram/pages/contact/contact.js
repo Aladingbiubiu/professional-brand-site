@@ -16,6 +16,7 @@ Page({
     phone: "",
     company: "",
     message: "",
+    agreed: false,
     submitting: false,
   },
 
@@ -46,8 +47,25 @@ Page({
     this.setData({ topicIndex: Number(e.detail.value) || 0 });
   },
 
+  toggleAgree() {
+    this.setData({ agreed: !this.data.agreed });
+  },
+
+  openLegal(e) {
+    const type = e.currentTarget.dataset.type || "privacy";
+    wx.navigateTo({ url: `/pages/legal/legal?type=${type}` });
+  },
+
   async submitInquiry() {
-    const { name, phone, company, message, topics, topicIndex } = this.data;
+    const { name, phone, company, message, topics, topicIndex, agreed } = this.data;
+    if (!agreed) {
+      wx.showModal({
+        title: "请先同意协议",
+        content: "提交业务咨询涉及收集您的姓名和联系电话，请先阅读并勾选同意《用户服务协议》和《隐私政策》。",
+        showCancel: false,
+      });
+      return;
+    }
     if (!name.trim() || !phone.trim() || !company.trim() || !message.trim()) {
       wx.showToast({ title: "请完整填写需求信息", icon: "none" });
       return;

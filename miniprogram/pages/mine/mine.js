@@ -250,4 +250,9 @@ Page({
       success: () => wx.showToast({ title: "官网地址已复制", icon: "success" }),
     });
   },
+
+  openLegal(e) {
+    const type = e.currentTarget.dataset.type || "privacy";
+    wx.navigateTo({ url: `/pages/legal/legal?type=${type}` });
+  },
 });

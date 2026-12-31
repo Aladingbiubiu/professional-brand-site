@@ -29,6 +29,14 @@
         <text>电脑端官网：zhongxinpm.cn</text>
         <text class="muted">复制 ›</text>
       </view>
+      <view class="menu-row" bindtap="openLegal" data-type="terms">
+        <text>用户服务协议</text>
+        <text class="muted">查看 ›</text>
+      </view>
+      <view class="menu-row" bindtap="openLegal" data-type="privacy">
+        <text>隐私政策</text>
+        <text class="muted">查看 ›</text>
+      </view>
     </view>
   </block>
 
@@ -190,5 +198,11 @@
         <view class="muted">可在已开通的拍卖公告详情页上传盖章报名材料。</view>
       </view>
     </block>
+
+    <view class="legal-footer">
+      <text class="consent-link" bindtap="openLegal" data-type="terms">《用户服务协议》</text>
+      <text class="muted"> ｜ </text>
+      <text class="consent-link" bindtap="openLegal" data-type="privacy">《隐私政策》</text>
+    </view>
   </block>
 </view>

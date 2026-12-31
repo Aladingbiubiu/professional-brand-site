@@ -49,6 +49,19 @@
       <text class="field-label">需求说明</text>
       <textarea class="field-textarea" placeholder="请简述评估标的、拍卖资产或合作需求..." value="{{message}}" bindinput="onInput" data-field="message" maxlength="1000" />
     </view>
+
+    <!-- 默认不勾选的隐私与服务协议授权同意框 -->
+    <view class="consent-row" bindtap="toggleAgree">
+      <view class="consent-check {{agreed ? 'checked' : ''}}">{{agreed ? '✓' : ''}}</view>
+      <view class="consent-text">
+        我已阅读并同意
+        <text class="consent-link" catchtap="openLegal" data-type="terms">《用户服务协议》</text>
+        和
+        <text class="consent-link" catchtap="openLegal" data-type="privacy">《隐私政策》</text>
+        ，同意授权收集上述姓名、联系电话及单位信息，仅用于工作人员与您联系沟通业务需求。
+      </view>
+    </view>
+
     <button class="btn-primary" loading="{{submitting}}" disabled="{{submitting}}" bindtap="submitInquiry">
       提交业务需求
     </button>

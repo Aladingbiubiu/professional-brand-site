@@ -4,6 +4,7 @@ Page({
   data: {
     tab: "login",
     returnBack: false,
+    agreed: false,
     submitting: false,
     loginUsername: "",
     loginPassword: "",
@@ -34,7 +35,24 @@ Page({
     }
   },
 
+  toggleAgree() {
+    this.setData({ agreed: !this.data.agreed });
+  },
+
+  openLegal(e) {
+    const type = e.currentTarget.dataset.type || "privacy";
+    wx.navigateTo({ url: `/pages/legal/legal?type=${type}` });
+  },
+
   async handleLogin() {
+    if (!this.data.agreed) {
+      wx.showModal({
+        title: "请先同意协议",
+        content: "登录涉及使用您的账号与手机号信息，请先阅读并勾选同意《用户服务协议》和《隐私政策》。",
+        showCancel: false,
+      });
+      return;
+    }
     const username = (this.data.loginUsername || "").trim();
     const password = this.data.loginPassword || "";
     if (!username || !password) {
@@ -78,6 +96,14 @@ Page({
   },
 
   async handleRegister() {
+    if (!this.data.agreed) {
+      wx.showModal({
+        title: "请先同意协议",
+        content: "注册客户账号涉及收集您的姓名、手机号及单位信息，请先阅读并勾选同意《用户服务协议》和《隐私政策》。",
+        showCancel: false,
+      });
+      return;
+    }
     const company = (this.data.regCompany || "").trim();
     const displayName = (this.data.regName || "").trim();
     const phone = (this.data.regPhone || "").trim();

@@ -35,6 +35,16 @@
           data-field="loginPassword"
         />
       </view>
+      <view class="consent-row" bindtap="toggleAgree">
+        <view class="consent-check {{agreed ? 'checked' : ''}}">{{agreed ? '✓' : ''}}</view>
+        <view class="consent-text">
+          我已阅读并同意
+          <text class="consent-link" catchtap="openLegal" data-type="terms">《用户服务协议》</text>
+          和
+          <text class="consent-link" catchtap="openLegal" data-type="privacy">《隐私政策》</text>
+          ，授权本小程序使用您的账号/手机号用于登录验证及竞买资料服务。
+        </view>
+      </view>
       <button class="btn-primary" loading="{{submitting}}" disabled="{{submitting}}" bindtap="handleLogin">
         立即登录
       </button>
@@ -98,8 +108,18 @@
           data-field="regConfirm"
         />
       </view>
-      <view class="muted" style="margin-bottom: 24rpx;">
+      <view class="muted" style="margin-bottom: 18rpx;">
         本入口供参与投标、拍卖等客户注册，提交后经工作人员审核通过即可使用手机号登录。
+      </view>
+      <view class="consent-row" bindtap="toggleAgree">
+        <view class="consent-check {{agreed ? 'checked' : ''}}">{{agreed ? '✓' : ''}}</view>
+        <view class="consent-text">
+          我已阅读并同意
+          <text class="consent-link" catchtap="openLegal" data-type="terms">《用户服务协议》</text>
+          和
+          <text class="consent-link" catchtap="openLegal" data-type="privacy">《隐私政策》</text>
+          ，同意收集您的单位名称、姓名及手机号用于客户注册审核、登录及业务联系。
+        </view>
       </view>
       <button class="btn-primary" loading="{{submitting}}" disabled="{{submitting}}" bindtap="handleRegister">
         提交客户注册申请

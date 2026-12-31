@@ -187,3 +187,9 @@
   gap: 16rpx;
   margin-top: 18rpx;
 }
+
+.legal-footer {
+  text-align: center;
+  padding: 20rpx 0 10rpx;
+  font-size: 24rpx;
+}
